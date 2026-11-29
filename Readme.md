@@ -58,4 +58,69 @@ Can you build a secure and transparent recruitment platform where every offer is
 and trust becomes the foundation of hiring?
 Note: Submission deadline: 5:00 PM, 29 November 2026 (Hack2Skill). Keep your GitHub repository and project link ready.
 
+---
+
+# OfferTrust implementation
+
+The approved product specification is in `docs/design/`. The runnable backend is
+in `backend/`, the web application is in `frontend/`, and the live demo check is
+in `scripts/offer_trust_demo.py`.
+
+## Prerequisites
+
+- Python 3.11+ and `uv`
+- Node.js 20+ and npm
+- Supabase project credentials in the ignored root `.env` file
+- A deployment-provided `APP_JWT_SECRET` and `SEED_PASSWORD` for local demo users
+
+Do not commit `.env`, `backend/.env.local`, databases, uploaded documents, or
+raw evidence. Seeded accounts must be confirmed because Supabase email
+confirmation is enabled.
+
+## Run locally
+
+```bash
+# Backend
+cd backend
+uv venv
+uv pip install -e '.[dev]'
+alembic upgrade head
+python -m app.core.seed
+uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+```
+
+In a second terminal:
+
+```bash
+cd frontend
+cp .env.example .env.local
+# Set BACKENDURL in .env.local to the backend origin.
+npm install
+npm run dev
+```
+
+Open `http://localhost:5173`. See `backend/README.md`, `frontend/README.md`, and
+`scripts/README.md` for configuration details and the disposable local
+credential-file workflow. The implementation includes field-level Consent, a
+Verification Passport, restricted fraud review, an Audit Log, and in-app
+notifications for all roles.
+
+## Checks
+
+```bash
+make check-backend
+make check-frontend
+```
+
+With the migrated, seeded backend running:
+
+```bash
+python3 scripts/offer_trust_demo.py --env-file backend/.env.local
+```
+
+The default verification window is 72 hours. To exercise real timeout behavior,
+start a local test backend with `VERIFICATION_REQUEST_TTL_SECONDS=15`; the
+15-minute scheduler can then take up to 15 minutes to expire the request.
+Browser tests are documented in `frontend/README.md`.
+
 ----

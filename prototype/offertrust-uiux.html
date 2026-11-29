@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OfferTrust UI/UX prototype</title>
+<style>
+:root{
+  --bg:#f7f6f2; --paper:#fffefa; --ink:#171717; --muted:#5f5f5a;
+  --border:#d7d5cd; --soft:#eeece5; --accent:#2d3b8f; --accent-ink:#fff;
+  --verified:#176b45; --pending:#8a5b00; --rejected:#a12b2b; --gray:#666;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--ink);font-family:ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-size:15px;line-height:1.45}
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+a{color:var(--accent)}
+.topbar{position:sticky;top:0;z-index:5;background:var(--paper);border-bottom:1px solid var(--border)}
+.topbar-inner{max-width:1180px;margin:auto;padding:12px 20px;display:flex;align-items:center;gap:16px;justify-content:space-between}
+.brand{font-weight:700;letter-spacing:-.01em}
+.proto-tag{font-size:12px;color:var(--muted);border:1px solid var(--border);padding:3px 7px;border-radius:4px;background:var(--soft)}
+.who{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--muted)}
+.avatar{width:28px;height:28px;border-radius:50%;background:var(--ink);color:white;display:grid;place-items:center;font-size:12px}
+.shell{max-width:1180px;margin:0 auto;padding:24px 20px 96px}
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--border);margin-bottom:22px;flex-wrap:wrap}
+.tab{border:0;background:none;padding:10px 12px;color:var(--muted);border-bottom:2px solid transparent}
+.tab.active{color:var(--ink);border-color:var(--accent);font-weight:650}
+.page-head{display:flex;justify-content:space-between;gap:16px;align-items:flex-start;margin-bottom:18px}
+h1{font-size:24px;line-height:1.2;margin:0 0 6px;letter-spacing:-.02em}
+h2{font-size:16px;margin:0 0 10px}
+h3{font-size:14px;margin:0 0 8px}
+p{margin:0 0 12px}
+.muted{color:var(--muted)}
+.small{font-size:13px}
+.btn{border:1px solid var(--border);background:var(--paper);padding:8px 12px;border-radius:4px}
+.btn:hover{background:var(--soft)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:650}
+.btn.danger{color:var(--rejected);border-color:#d9aaaa}
+.btn:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.panel{background:var(--paper);border:1px solid var(--border);border-radius:6px;padding:16px;margin-bottom:16px}
+.grid-main{display:grid;grid-template-columns:minmax(0,1fr) 280px;gap:16px;align-items:start}
+@media(max-width:900px){.grid-main{grid-template-columns:1fr}.topbar-inner{padding:10px 14px}.shell{padding:18px 14px 92px}}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{text-align:left;padding:11px 10px;border-bottom:1px solid var(--border);vertical-align:top}
+th{font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);font-weight:650}
+tr:last-child td{border-bottom:0}
+.row-title{font-weight:650}
+.row-meta{font-size:12px;color:var(--muted);margin-top:2px}
+.badge{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--border);border-radius:4px;padding:3px 7px;font-size:12px;font-weight:650;background:var(--paper)}
+.badge::before{content:"";width:7px;height:7px;border-radius:2px;background:var(--gray)}
+.badge.verified{color:var(--verified)}.badge.verified::before{background:var(--verified)}
+.badge.pending{color:var(--pending)}.badge.pending::before{background:var(--pending)}
+.badge.rejected{color:var(--rejected)}.badge.rejected::before{background:var(--rejected)}
+.badge.unavailable{color:var(--gray)}
+.field-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.field{display:flex;flex-direction:column;gap:5px}
+.field.full{grid-column:1/-1}
+label{font-size:13px;font-weight:600}
+input,select,textarea{border:1px solid var(--border);background:var(--paper);border-radius:4px;padding:9px 10px;width:100%}
+textarea{min-height:80px;resize:vertical}
+.required::after{content:" *";color:var(--rejected)}
+.summary-strip{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:16px}
+.summary-strip .badge{font-size:13px;padding:6px 9px}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+@media(max-width:760px){.split,.field-grid{grid-template-columns:1fr}}
+.kv{display:grid;grid-template-columns:180px 1fr;gap:8px 16px;font-size:14px}
+.kv dt{color:var(--muted)}
+.kv dd{margin:0}
+.notice{border-left:3px solid var(--accent);background:var(--soft);padding:10px 12px;margin-bottom:14px}
+.flash{background:var(--soft);border:1px solid var(--border);padding:9px 12px;margin-bottom:14px;border-radius:4px}
+.empty{border:1px dashed var(--border);padding:20px;text-align:center;color:var(--muted)}
+.protobar{position:fixed;bottom:0;left:0;right:0;z-index:10;background:#171717;color:#fff;border-top:1px solid #000}
+.protobar-inner{max-width:1180px;margin:auto;padding:9px 20px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.protobar strong{font-size:12px;text-transform:uppercase;letter-spacing:.08em;margin-right:6px}
+.protobar button{background:#fff;color:#171717;border:1px solid #fff;border-radius:4px;padding:6px 9px;font-size:12px}
+.login-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+@media(max-width:760px){.login-grid{grid-template-columns:1fr}}
+.role-card{cursor:pointer;text-align:left}
+.role-card h2{margin-bottom:4px}
+.checkline{display:flex;gap:9px;align-items:flex-start;margin:8px 0}
+.checkline input{width:auto;margin-top:3px}
+code{background:var(--soft);padding:1px 4px;border-radius:3px;font-size:12px}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+const seed = () => ({
+  role: 'login',
+  page: 'login',
+  flash: null,
+  draft: null,
+  submissionMode: 'entry',
+  model: 'beam-free',
+  offers: [
+    {id:'OT-2026-000001', company:'Acme Technologies', role:'Software Engineer', candidate:'Asha R.', authenticity:'VERIFIED', lifecycle:'OFFERED', processing:'COMPLETED', next:'View passport', source:'issuance', cin:'U72900MP2020PTC123456', gst:'—', website:'acmetech.example', hr:'Priya Sharma', hrEmail:'priya@acmetech.example', ctc:'INR 12,00,000', fixed:'INR 10,00,000', variable:'INR 2,00,000', issue:'2026-11-29', expiry:'2026-12-10', joining:'2026-12-15', review:false,
+      verified:[['Company identity','CIN and legal name matched GOVAPI snapshot','GOVAPI snapshot · 13 Oct 2026'],['Offer issuance','Matched official issuance record','OfferTrust issuance record'],['Candidate match','Candidate profile matches issuance record','Candidate profile'],['Compensation','CTC and fixed pay match issuance record','Issuance record']],
+      unverified:[['GST registration','Not checked','Company confirmation'],['Document signature','No digital signature found','Document analysis']]},
+    {id:'OT-2026-000002', company:'Northstar Labs', role:'Product Analyst', candidate:'Asha R.', authenticity:'PENDING_VERIFICATION', lifecycle:'OFFERED', processing:'COMPLETED', next:'Awaiting company', source:'external', cin:'U72900KA2021PTC234567', gst:'—', website:'northstar.example', hr:'Meera Iyer', hrEmail:'meera@northstar.example', ctc:'INR 9,00,000', fixed:'INR 7,50,000', variable:'INR 1,50,000', issue:'2026-11-28', expiry:'2026-12-12', joining:'2027-01-04', review:false,
+      verified:[['Company identity','CIN matched GOVAPI snapshot','GOVAPI snapshot · 13 Oct 2026'],['Document integrity','SHA-256 recorded; no exact duplicate','Local check']],
+      unverified:[['Offer issuance','Company confirmation requested','Verification request VR-2026-101'],['Compensation','Not confirmed','Company confirmation']]},
+    {id:'OT-2026-000003', company:'Delta Works', role:'UX Designer', candidate:'Asha R.', authenticity:'PENDING_VERIFICATION', lifecycle:'OFFERED', processing:'COMPLETED', next:'Review consent', source:'external', cin:'U72900MH2019PTC112233', gst:'—', website:'deltaworks.example', hr:'Rahul Verma', hrEmail:'rahul@deltaworks.example', ctc:'INR 8,50,000', fixed:'INR 8,00,000', variable:'INR 50,000', issue:'2026-11-27', expiry:'2026-12-05', joining:'2027-01-10', review:false,
+      verified:[['Company identity','Legal name matched GOVAPI snapshot','GOVAPI snapshot']],
+      unverified:[['Offer issuance','Awaiting external confirmation','Verification request'],['Compensation','Sharing request awaits consent','Consent CR-2026-22']]},
+    {id:'OT-2026-000004', company:'Orbit Systems', role:'Data Engineer', candidate:'Asha R.', authenticity:'UNVERIFIABLE', lifecycle:'OFFERED', processing:'COMPLETED', next:'View evidence', source:'external', cin:'—', gst:'—', website:'orbit.example', hr:'Unknown', hrEmail:'hr@orbit.example', ctc:'INR 10,00,000', fixed:'INR 9,00,000', variable:'INR 1,00,000', issue:'2026-11-26', expiry:'2026-12-01', joining:'2027-01-01', review:false,
+      verified:[['Document integrity','SHA-256 recorded','Local check']],
+      unverified:[['Company identity','No GOVAPI match; snapshot may be incomplete','GOVAPI snapshot'],['Offer issuance','No response after timeout','Verification request']]}
+  ],
+  issuances: [
+    {id:'OT-2026-000001', company:'Acme Technologies', role:'Software Engineer', candidate:'Asha R.', ctc:'INR 12,00,000', fixed:'INR 10,00,000', variable:'INR 2,00,000', issue:'2026-11-29', expiry:'2026-12-10', joining:'2026-12-15'}
+  ],
+  requests: [
+    {id:'VR-2026-101', offerId:'OT-2026-000002', candidate:'Karan Mehta', company:'Northstar Labs', role:'Product Analyst', fields:['Candidate name','Role','Issue date','CTC'], status:'AWAITING_RESPONSE', expires:'3 days'}
+  ],
+  consents: [
+    {id:'CR-2026-22', hr:'Rahul Verma', company:'Delta Works', fields:['Company name','CTC'], purpose:'Compensation comparison', expires:'2 days', status:'AWAITING_CANDIDATE'}
+  ],
+  audit: [
+    ['10:42','Candidate','Submitted Acme offer','OT-2026-000001'],
+    ['10:43','Decision engine','Set VERIFIED','OT-2026-000001'],
+    ['10:44','HR','Created verification request','VR-2026-101']
+  ]
+});
+let state = seed();
+const app = document.getElementById('app');
+const esc = s => String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const badge = s => `<span class="badge ${s.toLowerCase().replace('_','-')}">${esc(s.replace('_',' '))}</span>`;
+const flash = () => state.flash ? `<div class="flash" role="status">${esc(state.flash)}</div>` : '';
+function log(actor, action, subject){ state.audit.unshift([new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}), actor, action, subject]); }
+function setFlash(msg){ state.flash=msg; }
+function go(page){ state.page=page; state.flash=null; render(); }
+function data(el, name){ return el.getAttribute('data-'+name); }
+function formObject(form){ const o={}; new FormData(form).forEach((v,k)=>{ if(k.startsWith('field_')){ o[k.slice(6)] = (o[k.slice(6)]||[]).concat(v); } else { o[k]=v; } }); return o; }
+
+function topbar(){
+  if(state.role==='login') return '';
+  const label = state.role==='candidate'?'Candidate · Asha R.':state.role==='hr'?'HR · Priya Sharma':'Reviewer · Admin';
+  return `<header class="topbar"><div class="topbar-inner"><div><span class="brand">OfferTrust</span> <span class="proto-tag">Clickable prototype</span></div><div class="who"><span class="avatar">${state.role==='candidate'?'AR':state.role==='hr'?'PS':'AD'}</span><span>${esc(label)}</span><button class="btn" data-action="signout">Sign out</button></div></div></header>`;
+}
+function tabs(items, page){
+  return `<nav class="tabs" aria-label="Workspace">${items.map(([p,label])=>`<button class="tab ${state.page===p?'active':''}" data-action="go" data-page="${p}">${esc(label)}</button>`).join('')}</nav>`;
+}
+function shell(inner){
+  return `${topbar()}<div class="shell">${flash()}${inner}</div>${protobar()}`;
+}
+function protobar(){
+  return `<div class="protobar"><div class="protobar-inner"><strong>Guided demo</strong><button data-action="demo" data-demo="reset">Reset</button><button data-action="demo" data-demo="verified">Verified path</button><button data-action="demo" data-demo="confirm">HR confirmation</button><button data-action="demo" data-demo="consent">Consent review</button><span class="muted small">In-memory only · no API calls</span></div></div>`;
+}
+
+function loginPage(){
+  return shell(`<div class="page-head"><div><h1>Sign in to OfferTrust</h1><p class="muted">Choose the workspace you want to explore. Each workspace uses seeded prototype data.</p></div></div>
+  <div class="login-grid">
+    <button class="panel role-card" data-action="login" data-role="candidate"><h2>Candidate</h2><p class="muted">Submit an offer, read the Passport, approve consent.</p><span class="btn primary">Continue as Candidate</span></button>
+    <button class="panel role-card" data-action="login" data-role="hr"><h2>HR</h2><p class="muted">Issue an offer, respond to verification requests, view authorized fields.</p><span class="btn primary">Continue as HR</span></button>
+    <button class="panel role-card" data-action="login" data-role="reviewer"><h2>Reviewer</h2><p class="muted">Review flags, record decisions, read the audit log.</p><span class="btn primary">Continue as Reviewer</span></button>
+  </div>
+  <div class="panel small"><strong>Question this prototype answers:</strong> can a Candidate or HR user understand what is required and what is verified without extra explanation?</div>`);
+}
+function candidateTabs(){ return tabs([['candidate-dashboard','Offers'],['candidate-submit','Submit offer'],['consents','Consents'],['reports','Reports'],['audit','Audit log']]); }
+function hrTabs(){ return tabs([['hr-dashboard','Workspace'],['hr-issue','Issue offer'],['hr-requests','Verification requests'],['hr-consent','Consent'],['audit','Audit log']]); }
+function reviewerTabs(){ return tabs([['reviewer-queue','Review queue'],['reviewer-case','Case decision'],['audit','Audit log']]); }
+
+function candidateDashboard(){
+  const rows=state.offers.map(o=>`<tr><td><div class="row-title">${esc(o.company)}</div><div class="row-meta">${esc(o.role)} · ${esc(o.id)}</div></td><td>${badge(o.authenticity)}</td><td>${esc(o.lifecycle.replace('_',' '))}</td><td>${esc(o.next)}</td><td><button class="btn" data-action="passport" data-id="${o.id}">Open</button></td></tr>`).join('');
+  return shell(candidateTabs()+`<div class="page-head"><div><h1>Offers</h1><p class="muted">Your submitted offers and their current state.</p></div><button class="btn primary" data-action="go" data-page="candidate-submit">Submit offer</button></div>
+  <div class="grid-main"><div class="panel"><table><thead><tr><th>Company / role</th><th>Authenticity</th><th>Lifecycle</th><th>Next action</th><th><span class="muted">Open</span></th></tr></thead><tbody>${rows}</tbody></table></div>
+  <aside class="panel"><h2>Needs your action</h2><p class="small muted">Two items need a decision before verification can continue.</p><button class="btn" data-action="consent" data-id="CR-2026-22">Review CTC sharing · Delta</button><hr style="border:0;border-top:1px solid var(--border);margin:14px 0"><button class="btn" data-action="passport" data-id="OT-2026-000004">Review evidence · Orbit</button></aside></div>`);
+}
+function candidateSubmit(){
+  const d=state.draft||{};
+  const mode=state.submissionMode;
+  return shell(candidateTabs()+`<div class="page-head"><div><h1>Submit offer</h1><p class="muted">Enter details first. Upload only if you want document ingestion.</p></div></div>
+  <div class="panel actions"><button class="btn ${mode==='entry'?'primary':''}" data-action="tab-entry">Enter details</button><button class="btn ${mode==='upload'?'primary':''}" data-action="tab-upload">Upload document</button></div>
+  <div class="panel"><form data-form="offer-entry"><div class="field-grid">
+  ${field('Company legal name','company',d.company,true)}${field('CIN','cin',d.cin)}
+  ${field('Website','website',d.website)}${field('HR email','hrEmail',d.hrEmail)}
+  ${field('Job title','role',d.role,true)}${field('Department','department',d.department)}
+  ${field('Currency','currency',d.currency||'INR',true)}${field('Total CTC','ctc',d.ctc)}
+  ${field('Fixed pay','fixed',d.fixed)}${field('Variable pay','variable',d.variable)}
+  ${field('Issue date','issue',d.issue,true)}${field('Joining date','joining',d.joining)}
+  </div><div class="actions" style="margin-top:16px"><button class="btn primary" type="submit">Review submission</button><button class="btn" data-action="go" data-page="candidate-dashboard">Cancel</button></div></form></div>
+  ${mode==='upload'?`<div class="panel" id="upload-panel"><h2>Upload document</h2><p class="muted small">ADAPI ingestion is simulated here. No file leaves this page.</p><input type="file" aria-label="Offer document"><button class="btn" data-action="quote" style="margin-top:10px">Preview extraction cost</button><div id="quote-result" class="small muted" style="margin-top:8px"></div></div>`:''}`);
+}
+function field(label,name,value,required){ return `<div class="field"><label class="${required?'required':''}" for="f-${name}">${esc(label)}</label><input id="f-${name}" name="${name}" value="${esc(value||'')}"></div>`; }
+function reviewSubmission(){
+  const d=state.draft||{};
+  return shell(candidateTabs()+`<div class="page-head"><div><h1>Review submission</h1><p class="muted">Check the fields OfferTrust will use for matching.</p></div></div>
+  <div class="panel"><dl class="kv"><dt>Company</dt><dd>${esc(d.company||'—')}</dd><dt>CIN</dt><dd>${esc(d.cin||'Not available')}</dd><dt>Role</dt><dd>${esc(d.role||'—')}</dd><dt>CTC</dt><dd>${esc(d.ctc||'Not available')}</dd><dt>Issue date</dt><dd>${esc(d.issue||'—')}</dd><dt>Extraction</dt><dd>${esc(state.draft && state.draft.source || 'Structured entry')}</dd></dl></div>
+  <div class="actions"><button class="btn primary" data-action="final-submit">Submit offer</button><button class="btn" data-action="go" data-page="candidate-submit">Back</button></div>`);
+}
+function passport(id){
+  const o=state.offers.find(x=>x.id===id)||state.offers[0];
+  const nav=state.role==='hr'?hrTabs():candidateTabs();
+  return shell(nav+`<div class="page-head"><div><h1>${esc(o.company)} · ${esc(o.role)}</h1><p class="muted">${esc(o.id)} · Submitted by ${esc(o.candidate)}</p></div><button class="btn" data-action="go" data-page="candidate-dashboard">Back to offers</button></div>
+  <div class="summary-strip">${badge(o.authenticity)}${badge(o.lifecycle)}${badge(o.processing)}</div>
+  <div class="split"><div class="panel"><h2>What is verified</h2>${o.verified.map(v=>`<div style="padding:10px 0;border-bottom:1px solid var(--border)"><div class="row-title">${esc(v[0])}</div><div class="small">${esc(v[1])}</div><div class="row-meta">Source: ${esc(v[2])}</div></div>`).join('')}</div>
+  <div class="panel"><h2>What is not verified</h2>${o.unverified.map(v=>`<div style="padding:10px 0;border-bottom:1px solid var(--border)"><div class="row-title">${esc(v[0])}</div><div class="small">${esc(v[1])}</div><div class="row-meta">Source: ${esc(v[2])}</div></div>`).join('')}</div></div>
+  <div class="panel"><h2>Evidence</h2><table><thead><tr><th>Field</th><th>Submitted value</th><th>Result</th><th>Source / time</th></tr></thead><tbody>
+  ${o.verified.map(v=>`<tr><td>${esc(v[0])}</td><td>${esc(v[0]==='Compensation'?o.ctc:v[0]==='Company identity'?o.cin:o.role)}</td><td>${badge('PASSED')}</td><td>${esc(v[2])}</td></tr>`).join('')}
+  ${o.unverified.map(v=>`<tr><td>${esc(v[0])}</td><td>—</td><td>${badge('NOT_AVAILABLE')}</td><td>${esc(v[2])}</td></tr>`).join('')}
+  </tbody></table></div>
+  <div class="actions"><button class="btn primary" data-action="go" data-page="consents">Share selected fields</button><button class="btn" data-action="go" data-page="reports">Report issue</button></div>`);
+}
+function consents(){
+  const rows=state.consents.map(c=>`<tr><td><div class="row-title">${esc(c.hr)}</div><div class="row-meta">${esc(c.company)}</div></td><td>${c.fields.map(esc).join(', ')}</td><td>${esc(c.purpose)}</td><td>${esc(c.expires)}</td><td>${c.status==='AWAITING_CANDIDATE'?`<button class="btn" data-action="consent" data-id="${c.id}">Review</button>`:badge(c.status.replace('_',' '))}</td></tr>`).join('');
+  return shell(candidateTabs()+`<div class="page-head"><div><h1>Consent requests</h1><p class="muted">Compensation stays hidden until you approve specific fields.</p></div></div><div class="panel"><table><thead><tr><th>HR / company</th><th>Fields requested</th><th>Purpose</th><th>Expires</th><th>Action</th></tr></thead><tbody>${rows||'<tr><td colspan="5" class="muted">No consent requests.</td></tr>'}</tbody></table></div>`);
+}
+function consentDetail(id){
+  const c=state.consents.find(x=>x.id===id); if(!c) return consents();
+  return shell(candidateTabs()+`<div class="page-head"><div><h1>Review consent request</h1><p class="muted">${esc(c.hr)} · ${esc(c.company)}</p></div><button class="btn" data-action="go" data-page="consents">Back</button></div>
+  <div class="panel"><p><strong>Purpose:</strong> ${esc(c.purpose)}</p><p><strong>Expires:</strong> ${esc(c.expires)}</p><form data-form="consent-decision" data-id="${c.id}">
+  ${c.fields.map(f=>`<label class="checkline"><input type="checkbox" name="field_${f.replace(/\s+/g,'')}" checked> <span>${esc(f)}</span></label>`).join('')}
+  <div class="actions" style="margin-top:16px"><button class="btn" data-action="deny-consent" data-id="${c.id}">Deny</button><button class="btn primary" type="submit">Approve selected fields</button></div></form></div>`);
+}
+function reports(){
+  return shell(candidateTabs()+`<div class="page-head"><div><h1>Reports and appeals</h1><p class="muted">A report is an allegation. It becomes a finding only after review.</p></div></div>
+  <div class="panel"><h2>Report an issue</h2><form data-form="report"><div class="field-grid"><div class="field full"><label for="report-note">What happened?</label><textarea id="report-note" name="note" required></textarea></div></div><button class="btn primary" type="submit" style="margin-top:12px">Submit report</button></form></div>
+  <div class="panel"><h2>Your reports</h2><div class="empty">No reports submitted in this prototype.</div></div>`);
+}
+function hrDashboard(){
+  const reqs=state.requests.filter(r=>r.status==='AWAITING_RESPONSE').map(r=>`<tr><td><div class="row-title">${esc(r.candidate)}</div><div class="row-meta">${esc(r.role)} · ${esc(r.offerId)}</div></td><td>${r.fields.map(esc).join(', ')}</td><td>${esc(r.expires)}</td><td><button class="btn" data-action="request" data-id="${r.id}">Review</button></td></tr>`).join('');
+  const issued=state.offers.filter(o=>o.company==='Acme Technologies').map(o=>`<tr><td><div class="row-title">${esc(o.candidate)}</div><div class="row-meta">${esc(o.role)}</div></td><td>${badge(o.authenticity)}</td><td>${esc(o.lifecycle.replace('_',' '))}</td><td><button class="btn" data-action="passport" data-id="${o.id}">View</button></td></tr>`).join('');
+  return shell(hrTabs()+`<div class="page-head"><div><h1>Acme Technologies</h1><p class="muted">Workspace for authorized HR users.</p></div><button class="btn primary" data-action="go" data-page="hr-issue">Issue offer</button></div>
+  <div class="panel"><h2>Incoming verification requests</h2><table><thead><tr><th>Candidate / role</th><th>Requested fields</th><th>Expires</th><th><span class="muted">Open</span></th></tr></thead><tbody>${reqs||'<tr><td colspan="4" class="muted">No open requests.</td></tr>'}</tbody></table></div>
+  <div class="panel"><h2>Company offers</h2><table><thead><tr><th>Candidate / role</th><th>Authenticity</th><th>Lifecycle</th><th><span class="muted">Open</span></th></tr></thead><tbody>${issued}</tbody></table></div>`);
+}
+function hrIssue(){
+  return shell(hrTabs()+`<div class="page-head"><div><h1>Issue offer</h1><p class="muted">These fields become the official issuance record.</p></div></div><div class="panel"><form data-form="issue-offer"><div class="field-grid">
+  ${field('Candidate full name','candidate','',true)}${field('Job title','role','',true)}
+  ${field('Currency','currency','INR',true)}${field('Total CTC','ctc','')}
+  ${field('Fixed pay','fixed','')}${field('Variable pay','variable','')}
+  ${field('Issue date','issue','2026-11-29',true)}${field('Acceptance deadline','expiry','')}
+  ${field('Joining date','joining','')}${field('HR name','hr','Priya Sharma')}
+  </div><div class="actions" style="margin-top:16px"><button class="btn primary" type="submit">Create issuance record</button><button class="btn" data-action="go" data-page="hr-dashboard">Cancel</button></div></form></div>`);
+}
+function offerIssued(id){
+  return shell(hrTabs()+`<div class="page-head"><div><h1>Offer issued</h1><p class="muted">The official issuance record is saved.</p></div></div><div class="panel"><h2>${esc(id)}</h2><p>Next: share the verification link with the Candidate. In this prototype, switch to Candidate and submit the same fields.</p><div class="actions"><button class="btn primary" data-action="go" data-page="hr-dashboard">Back to workspace</button><button class="btn" data-action="login" data-role="candidate">Switch to Candidate</button></div></div>`);
+}
+function requestDetail(id){
+  const r=state.requests.find(x=>x.id===id); if(!r) return hrDashboard();
+  return shell(hrTabs()+`<div class="page-head"><div><h1>Verify offer for ${esc(r.candidate)}</h1><p class="muted">${esc(r.company)} · ${esc(r.offerId)}</p></div><button class="btn" data-action="go" data-page="hr-dashboard">Back</button></div>
+  <div class="panel"><dl class="kv"><dt>Offer ID</dt><dd>${esc(r.offerId)}</dd><dt>Role</dt><dd>${esc(r.role)}</dd><dt>Issue date</dt><dd>2026-11-28</dd></dl></div>
+  <div class="panel"><h2>Confirm each field</h2><form data-form="respond-request" data-id="${r.id}">
+  ${r.fields.map(f=>`<label class="checkline"><input type="checkbox" name="field_${f.replace(/\s+/g,'')}" checked> <span>${esc(f)} matches</span></label>`).join('')}
+  <div class="field" style="margin-top:12px"><label for="resp-note">Reason for mismatch or denial</label><textarea id="resp-note" name="reason"></textarea></div>
+  <div class="actions" style="margin-top:14px"><button class="btn danger" data-action="deny-request" data-id="${r.id}">Deny offer</button><button class="btn primary" type="submit">Submit response</button></div></form></div>`);
+}
+function hrConsent(){
+  return shell(hrTabs()+`<div class="page-head"><div><h1>Consent requests</h1><p class="muted">Fields appear only after the Candidate approves them.</p></div></div><div class="panel"><table><thead><tr><th>Candidate</th><th>Approved fields</th><th>Purpose</th><th>Expires</th></tr></thead><tbody><tr><td>Asha R.</td><td>Company name, CTC</td><td>Compensation comparison</td><td>2 days</td></tr></tbody></table></div>`);
+}
+function reviewerQueue(){
+  const flagged=state.offers.filter(o=>o.review||o.authenticity==='UNVERIFIABLE');
+  return shell(reviewerTabs()+`<div class="page-head"><div><h1>Review queue</h1><p class="muted">Conflicts and unavailable evidence require human judgment.</p></div></div><div class="panel"><table><thead><tr><th>Offer</th><th>Reason</th><th>Current status</th><th><span class="muted">Open</span></th></tr></thead><tbody>${flagged.map(o=>`<tr><td>${esc(o.company)} · ${esc(o.role)}</td><td>${o.review?'Field mismatch':'Evidence unavailable'}</td><td>${badge(o.authenticity)}</td><td><button class="btn" data-action="case" data-id="${o.id}">Review</button></td></tr>`).join('')||'<tr><td colspan="4" class="muted">No cases.</td></tr>'}</tbody></table></div>`);
+}
+function reviewerCase(id){
+  const o=state.offers.find(x=>x.id===id)||state.offers[0];
+  return shell(reviewerTabs()+`<div class="page-head"><div><h1>Case decision</h1><p class="muted">${esc(o.company)} · ${esc(o.role)}</p></div></div><div class="panel"><h2>Evidence</h2>${o.verified.map(v=>`<p class="small"><strong>${esc(v[0])}:</strong> ${esc(v[1])}</p>`).join('')}${o.unverified.map(v=>`<p class="small"><strong>${esc(v[0])}:</strong> ${esc(v[1])}</p>`).join('')}</div>
+  <div class="panel"><form data-form="review-decision" data-id="${o.id}"><div class="field"><label for="decision">Decision</label><select id="decision" name="decision"><option value="CLEARED">Clear review flag</option><option value="REJECTED">Record rejection finding</option></select></div><div class="field" style="margin-top:12px"><label for="reason">Reason</label><textarea id="reason" name="reason" required></textarea></div><button class="btn primary" type="submit" style="margin-top:12px">Record decision</button></form></div>`);
+}
+function auditPage(){
+  const nav=state.role==='candidate'?candidateTabs():state.role==='hr'?hrTabs():reviewerTabs();
+  return shell(nav+`<div class="page-head"><div><h1>Audit log</h1><p class="muted">Consequential actions and their subjects.</p></div></div><div class="panel"><table><thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Subject</th></tr></thead><tbody>${state.audit.map(a=>`<tr><td>${esc(a[0])}</td><td>${esc(a[1])}</td><td>${esc(a[2])}</td><td>${esc(a[3])}</td></tr>`).join('')}</tbody></table></div>`);
+}
+
+function render(){
+  const p=state.page;
+  if(p==='login') app.innerHTML=loginPage();
+  else if(p==='candidate-dashboard') app.innerHTML=candidateDashboard();
+  else if(p==='candidate-submit') app.innerHTML=candidateSubmit();
+  else if(p==='submit-review') app.innerHTML=reviewSubmission();
+  else if(p==='passport') app.innerHTML=passport(state.currentOffer||'OT-2026-000001');
+  else if(p==='consents') app.innerHTML=consents();
+  else if(p==='consent-detail') app.innerHTML=consentDetail(state.currentConsent);
+  else if(p==='reports') app.innerHTML=reports();
+  else if(p==='hr-dashboard') app.innerHTML=hrDashboard();
+  else if(p==='hr-issue') app.innerHTML=hrIssue();
+  else if(p==='offer-issued') app.innerHTML=offerIssued(state.issuedId||'OT-2026-000010');
+  else if(p==='hr-requests') app.innerHTML=hrDashboard();
+  else if(p==='request') app.innerHTML=requestDetail(state.currentRequest);
+  else if(p==='hr-consent') app.innerHTML=hrConsent();
+  else if(p==='reviewer-queue') app.innerHTML=reviewerQueue();
+  else if(p==='reviewer-case') app.innerHTML=reviewerCase(state.currentCase||'OT-2026-000004');
+  else if(p==='audit') app.innerHTML=auditPage();
+  else app.innerHTML=candidateDashboard();
+}
+
+app.addEventListener('click', e=>{
+  const b=e.target.closest('[data-action]'); if(!b) return;
+  const a=data(b,'action');
+  if(a==='login'){ state.role=data(b,'role'); state.page=state.role==='candidate'?'candidate-dashboard':state.role==='hr'?'hr-dashboard':'reviewer-queue'; state.flash=null; render(); }
+  if(a==='signout'){ state=seed(); render(); }
+  if(a==='go'){ go(data(b,'page')); }
+  if(a==='passport'){ state.currentOffer=data(b,'id'); go('passport'); }
+  if(a==='consent'){ state.currentConsent=data(b,'id'); go('consent-detail'); }
+  if(a==='request'){ state.currentRequest=data(b,'id'); go('request'); }
+  if(a==='case'){ state.currentCase=data(b,'id'); go('reviewer-case'); }
+  if(a==='tab-entry'){ state.submissionMode='entry'; setFlash('Structured entry selected.'); render(); }
+  if(a==='tab-upload'){ state.submissionMode='upload'; setFlash('Upload path selected. Use Preview extraction cost, then review.'); render(); }
+  if(a==='quote'){ const el=document.getElementById('quote-result'); if(el) el.textContent='ADAPI quote: 1 page · 2 credits. Extraction is simulated in this prototype.'; }
+  if(a==='final-submit'){
+    const d=state.draft||{};
+    const match=state.issuances.find(i=>i.company===d.company && i.role===d.role && i.candidate==='Asha R.' && i.ctc===d.ctc);
+    const id='OT-2026-'+String(100+state.offers.length+1).padStart(6,'0');
+    const o={id,company:d.company||'Unknown Company',role:d.role||'Unknown role',candidate:'Asha R.',authenticity:match?'VERIFIED':'PENDING_VERIFICATION',lifecycle:'OFFERED',processing:'COMPLETED',next:match?'View passport':'Awaiting company',source:match?'issuance':'external',cin:d.cin||'—',gst:d.gst||'—',website:d.website||'—',hr:d.hrEmail||'Unknown',hrEmail:d.hrEmail||'—',ctc:d.ctc||'—',fixed:d.fixed||'—',variable:d.variable||'—',issue:d.issue||'—',expiry:d.expiry||'—',joining:d.joining||'—',review:false,verified:[['Company identity','Checked against GOVAPI snapshot','GOVAPI snapshot'],['Document integrity','Submission recorded','Local check']],unverified:match?[['GST registration','Not checked','Company confirmation']]:[['Offer issuance','Awaiting authenticated confirmation','Verification request'],['Compensation','Not independently confirmed','Company confirmation']]};
+    state.offers.unshift(o); state.currentOffer=id; log('Candidate','Submitted offer',id); log('Decision engine',match?'Set VERIFIED':'Set PENDING_VERIFICATION',id); setFlash(match?'Matched the official issuance record. Offer verified.':'No official issuance record matched. Offer is pending.'); go('passport');
+  }
+  if(a==='deny-consent'){ const c=state.consents.find(x=>x.id===data(b,'id')); if(c){ c.status='DENIED'; log('Candidate','Denied consent',c.id); setFlash('Consent denied. No fields disclosed.'); go('consents'); } }
+  if(a==='deny-request'){ const r=state.requests.find(x=>x.id===data(b,'id')); if(r){ r.status='DENIED'; const o=state.offers.find(x=>x.id===r.offerId); if(o){o.review=true;o.next='Reviewer decision';} log('HR','Denied offer',r.id); setFlash('Denial recorded. Reviewer decision is required before rejection.'); go('hr-dashboard'); } }
+  if(a==='demo'){
+    const d=data(b,'demo');
+    if(d==='reset'){ state=seed(); render(); return; }
+    if(d==='verified'){ state=seed(); state.role='candidate'; state.page='passport'; state.currentOffer='OT-2026-000001'; render(); return; }
+    if(d==='confirm'){ state=seed(); state.role='hr'; state.page='request'; state.currentRequest='VR-2026-101'; render(); return; }
+    if(d==='consent'){ state=seed(); state.role='candidate'; state.page='consent-detail'; state.currentConsent='CR-2026-22'; render(); return; }
+  }
+});
+
+app.addEventListener('submit', e=>{
+  const f=e.target; if(!f.dataset.form) return;
+  e.preventDefault();
+  const v=formObject(f);
+  if(f.dataset.form==='offer-entry'){ state.draft={...v,source:'Structured entry'}; setFlash('Draft saved for review. Nothing submitted yet.'); go('submit-review'); }
+  if(f.dataset.form==='consent-decision'){
+    const c=state.consents.find(x=>x.id===f.dataset.id); if(c){ c.status='APPROVED'; c.approved=Object.keys(v).filter(k=>k.startsWith('field_')).map(k=>k.slice(6)); log('Candidate','Approved consent',c.id); setFlash('Selected fields are now visible to the requesting HR user.'); go('consents'); }
+  }
+  if(f.dataset.form==='report'){ log('Candidate','Submitted fraud report','FR-2026-'+Math.floor(Math.random()*900+100)); setFlash('Report recorded as REPORTED. A reviewer must investigate.'); go('reports'); }
+  if(f.dataset.form==='issue-offer'){
+    const id='OT-2026-'+String(10+state.issuances.length+1).padStart(6,'0');
+    state.issuances.push({id,company:'Acme Technologies',...v});
+    const o={id,company:'Acme Technologies',role:v.role,candidate:v.candidate,authenticity:'PENDING_VERIFICATION',lifecycle:'OFFERED',processing:'COMPLETED',next:'Awaiting candidate submission',source:'issuance',cin:'U72900MP2020PTC123456',gst:'—',website:'acmetech.example',hr:v.hr||'Priya Sharma',hrEmail:'priya@acmetech.example',ctc:v.ctc||'—',fixed:v.fixed||'—',variable:v.variable||'—',issue:v.issue||'—',expiry:v.expiry||'—',joining:v.joining||'—',review:false,verified:[['Company identity','GOVAPI snapshot matched','GOVAPI snapshot']],unverified:[['Candidate submission','Awaiting candidate','Issuance record']]};
+    state.offers.unshift(o); state.issuedId=id; log('HR','Issued offer',id); setFlash('Offer issued. Official issuance record saved.'); go('offer-issued');
+  }
+  if(f.dataset.form==='respond-request'){
+    const r=state.requests.find(x=>x.id===f.dataset.id); if(r){
+      const confirmed=Object.keys(v).filter(k=>k.startsWith('field_')).length;
+      if(confirmed===r.fields.length){ r.status='CONFIRMED'; const o=state.offers.find(x=>x.id===r.offerId); if(o){o.authenticity='VERIFIED';o.next='View passport';o.verified.push(['Offer issuance','Authenticated company confirmed all requested fields','Verification response '+r.id]);} log('HR','Confirmed offer',r.id); setFlash('All requested fields confirmed. Offer verified.'); }
+      else if(confirmed>0){ r.status='PARTIALLY_CONFIRMED'; const o=state.offers.find(x=>x.id===r.offerId); if(o){o.authenticity='PARTIALLY_VERIFIED';o.next='View passport';} log('HR','Partially confirmed offer',r.id); setFlash('Partial confirmation recorded.'); }
+      else { r.status='UNABLE_TO_VERIFY'; log('HR','Unable to verify offer',r.id); setFlash('Unable to verify recorded. Status remains pending.'); }
+      go('hr-dashboard');
+    }
+  }
+  if(f.dataset.form==='review-decision'){
+    const o=state.offers.find(x=>x.id===f.dataset.id); if(o){ if(v.decision==='REJECTED'){o.authenticity='REJECTED';o.review=false;} else {o.review=false;o.next='Review cleared';} log('Reviewer',v.decision,o.id); setFlash('Reviewer decision recorded with reason.'); go('reviewer-queue'); }
+  }
+});
+
+render();
+</script>
+</body>
+</html>
