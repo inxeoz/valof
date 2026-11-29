@@ -1,5 +1,7 @@
 import asyncio
+import os
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -16,8 +18,8 @@ from app.workers.runner import enqueue_expiry_job, run_pending_jobs
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     ensure_storage_directories()
-    enqueue_expiry_job()
-    run_pending_jobs()
+    await asyncio.to_thread(enqueue_expiry_job)
+    await asyncio.to_thread(run_pending_jobs)
     async def scheduler():
         interval = 15 if settings.verification_request_ttl_seconds is not None else 900
         while True:
@@ -63,4 +65,6 @@ def healthz():
 @app.get("/readyz")
 def readyz():
     ready = database_ready()
-    return {"status": "ready" if ready else "not_ready", "database": "ok" if ready else "unavailable", "document_store": "ok"}
+    store = Path(settings.document_store_dir)
+    store_ready = store.is_dir() and os.access(store, os.R_OK | os.W_OK | os.X_OK)
+    return {"status": "ready" if ready else "not_ready", "database": "ok" if ready else "unavailable", "document_store": "ok" if store_ready else "unavailable"}

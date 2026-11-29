@@ -21,6 +21,7 @@ from app.models import (
     VerificationRequest,
 )
 from app.rules.serializers import (
+    active_grant,
     audit_compensation_disclosure,
     offer_detail,
     offer_list_item,
@@ -47,12 +48,6 @@ from app.storage.local_store import document_store
 from app.workers.runner import run_job
 
 router = APIRouter(tags=["offers"])
-
-
-def page(query, limit, offset):
-    limit = max(1, min(limit, 100))
-    total = query.count()
-    return query.order_by(query.column_descriptions[0]["entity"].created_at.desc()).offset(offset).limit(limit).all(), total, limit
 
 
 def content_disposition(filename: str) -> str:
@@ -84,6 +79,7 @@ async def ingest(request: Request, background: BackgroundTasks, analysis_consent
 @router.get("/offers")
 def offers(authenticity_status: str | None = None, lifecycle_status: str | None = None, search: str | None = None, limit: int = 20, offset: int = 0, user: User = Depends(candidate_required), db: Session = Depends(get_db)):
     limit = max(1, min(limit, 100))
+    offset = max(0, offset)
     query = db.query(Offer).filter(Offer.candidate_user_id == user.id)
     if authenticity_status:
         query = query.filter(Offer.authenticity_status == authenticity_status)
@@ -117,12 +113,15 @@ def verification(offer_id: str, request: Request, user: User = Depends(current_u
 @router.get("/offers/{offer_id}/evidence")
 def evidence(offer_id: str, limit: int = 20, offset: int = 0, user: User = Depends(current_user), db: Session = Depends(get_db)):
     row = offer_visible(db, user, offer_id)
+    offset = max(0, offset)
     query = db.query(VerificationEvidence).filter(VerificationEvidence.offer_id == row.id)
     total = query.count()
     rows = query.order_by(VerificationEvidence.retrieved_at.desc()).offset(offset).limit(max(1, min(limit, 100))).all()
+    check_ids = [item.check_id for item in rows if item.check_id]
+    checks = {check.id: check for check in db.query(VerificationCheck).filter(VerificationCheck.id.in_(check_ids)).all()} if check_ids else {}
     items = []
     for item in rows:
-        check = db.get(VerificationCheck, item.check_id) if item.check_id else None
+        check = checks.get(item.check_id) if item.check_id else None
         items.append({"id": item.id, "field": item.field_name, "source_type": item.source_type, "source_ref": item.source_ref, "retrieved_at": item.retrieved_at, "snapshot_at": item.snapshot_at, "result": check.result if check else "NOT_CHECKED", "summary": item.summary, "limitation": item.limitation, "model_name": item.model_name})
     return {"items": items, "total": total, "limit": max(1, min(limit, 100)), "offset": offset}
 
@@ -134,7 +133,7 @@ def download(offer_id: str, document_id: str, request: Request, user: User = Dep
     if not document or document.offer_id != offer.id:
         raise DomainError(404, "NOT_FOUND", "Document not found.")
     if user.role == "HR":
-        grant = __import__("app.rules.serializers", fromlist=["active_grant"]).active_grant(db, user, offer)
+        grant = active_grant(db, user, offer)
         if not grant or "document" not in load(grant.fields_json, []):
             raise DomainError(403, "CONSENT_REQUIRED", "An active document grant is required. Ask the Candidate to approve a grant.")
     content = document_store.read_bytes(document.storage_key)
@@ -166,12 +165,20 @@ def verification_request(offer_id: str, payload: VerificationRequestCreate, requ
 def verification_requests(state: str | None = None, limit: int = 20, offset: int = 0, user: User = Depends(current_user), db: Session = Depends(get_db)):
     if user.role != "HR" or not user.company_id:
         raise DomainError(403, "AUTH_FORBIDDEN", "HR access is required.")
+    offset = max(0, offset)
+    page_size = max(1, min(limit, 100))
     query = db.query(VerificationRequest).filter(VerificationRequest.company_id == user.company_id)
     if state:
         query = query.filter(VerificationRequest.state == state)
     total = query.count()
-    rows = query.order_by(VerificationRequest.created_at.desc()).offset(offset).limit(max(1, min(limit, 100))).all()
-    return {"items": [{"id": row.id, "request_id": row.request_display_id, "offer_trust_id": db.get(Offer, row.offer_id).offer_trust_id, "candidate_name": db.get(Offer, row.offer_id).candidate_full_name_submitted, "job_title": db.get(Offer, row.offer_id).job_title, "requested_fields": load(row.requested_fields_json, []), "expires_at": row.expires_at, "state": row.state} for row in rows], "total": total, "limit": max(1, min(limit, 100)), "offset": offset}
+    rows = query.order_by(VerificationRequest.created_at.desc()).offset(offset).limit(page_size).all()
+    offer_ids = [row.offer_id for row in rows if row.offer_id]
+    offers = {offer.id: offer for offer in db.query(Offer).filter(Offer.id.in_(offer_ids)).all()} if offer_ids else {}
+    items = []
+    for row in rows:
+        offer = offers[row.offer_id]
+        items.append({"id": row.id, "request_id": row.request_display_id, "offer_trust_id": offer.offer_trust_id, "candidate_name": offer.candidate_full_name_submitted, "job_title": offer.job_title, "requested_fields": load(row.requested_fields_json, []), "expires_at": row.expires_at, "state": row.state})
+    return {"items": items, "total": total, "limit": page_size, "offset": offset}
 
 
 def get_request(db, request_id):

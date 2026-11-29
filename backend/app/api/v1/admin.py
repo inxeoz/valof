@@ -47,6 +47,7 @@ def patch_user(user_id: str, payload: AdminUserPatch, request: Request, user: Us
 @router.get("/audit-logs")
 def audit_logs(actor_user_id: str | None = None, action: str | None = None, subject_type: str | None = None, subject_id: str | None = None, limit: int = 20, offset: int = 0, user: User = Depends(reviewer_required), db: Session = Depends(get_db)):
     limit = max(1, min(limit, 100))
+    offset = max(0, offset)
     rows, total = audit_query(db, user, assigned_only=True, limit=limit, offset=offset, actor_user_id=actor_user_id, action=action, subject_type=subject_type, subject_id=subject_id)
     return {"items": [audit_response(row) for row in rows], "total": total, "limit": limit, "offset": offset}
 

@@ -69,6 +69,7 @@ def open_case(report_id: str, payload: FraudCaseOpenRequest, request: Request, u
 
 @router.get("/fraud-reports/mine")
 def my_reports(limit: int = 20, offset: int = 0, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    offset = max(0, offset)
     query = db.query(FraudReport).filter(FraudReport.reporter_user_id == user.id)
     total = query.count()
     rows = query.order_by(FraudReport.created_at.desc()).offset(offset).limit(max(1, min(limit, 100))).all()
@@ -84,11 +85,14 @@ def reviews(state: str | None = None, reason_code: str | None = None, limit: int
         query = query.filter(ReviewFlag.state == state)
     if reason_code:
         query = query.filter(ReviewFlag.reason_code == reason_code)
+    offset = max(0, offset)
     total = query.count()
     rows = query.order_by(ReviewFlag.created_at.desc()).offset(offset).limit(max(1, min(limit, 100))).all()
+    offer_ids = [row.offer_id for row in rows if row.offer_id]
+    offers = {offer.id: offer for offer in db.query(Offer).filter(Offer.id.in_(offer_ids)).all()} if offer_ids else {}
     items = []
     for row in rows:
-        offer = db.get(Offer, row.offer_id)
+        offer = offers.get(row.offer_id)
         items.append({"id": row.id, "offer_id": row.offer_id, "offer_trust_id": offer.offer_trust_id if offer else None, "reason_code": row.reason_code, "detail": row.detail, "state": row.state, "assignee": row.assignee_user_id, "assignee_user_id": row.assignee_user_id, "current_statuses": {"authenticity": offer.authenticity_status if offer else None, "lifecycle": offer.lifecycle_status if offer else None}})
     return {"items": items, "total": total, "limit": max(1, min(limit, 100)), "offset": offset}
 
@@ -121,6 +125,7 @@ def decide_review(review_id: str, payload: ReviewDecision, request: Request, use
 
 @router.get("/fraud-cases")
 def cases(limit: int = 20, offset: int = 0, user: User = Depends(reviewer_required), db: Session = Depends(get_db)):
+    offset = max(0, offset)
     query = db.query(FraudCase)
     if user.role == "REVIEWER":
         query = query.filter(FraudCase.assigned_reviewer_user_id == user.id)

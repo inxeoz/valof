@@ -1,7 +1,8 @@
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Self
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT_DIR = Path(__file__).resolve().parents[3]
@@ -27,6 +28,14 @@ class Settings(BaseSettings):
         extra="ignore",
         case_sensitive=False,
     )
+
+    @model_validator(mode="after")
+    def validate_browser_security_settings(self) -> Self:
+        if "*" in self.cors_origin_list:
+            raise ValueError("CORS_ORIGINS cannot be '*' when credentialed requests are enabled.")
+        if self.cookie_samesite == "none" and not self.cookie_secure:
+            raise ValueError("COOKIE_SAMESITE='none' requires COOKIE_SECURE=true.")
+        return self
 
     supabase_url: str = ""
     supabase_publishable_key: str = ""

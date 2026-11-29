@@ -22,8 +22,8 @@ export function Field({ label, required, error, hint, children, full }: { label:
   const id = useId();
   const descriptionId = `${id}-description`;
   const child = Children.only(children);
-  const control = isValidElement<{ id?: string; "aria-describedby"?: string; "aria-invalid"?: boolean }>(child)
-    ? cloneElement(child, { id, "aria-describedby": error || hint ? descriptionId : undefined, "aria-invalid": error ? true : undefined })
+  const control = isValidElement<{ id?: string; "aria-describedby"?: string; "aria-invalid"?: boolean; "aria-required"?: boolean }>(child)
+    ? cloneElement(child, { id, "aria-describedby": error || hint ? descriptionId : undefined, "aria-invalid": error ? true : undefined, "aria-required": required ? true : undefined })
     : child;
   return <div className={cn("field", full && "full")}><label htmlFor={id}>{label}{required && <span className="required" aria-hidden="true" />}</label>{control}{error ? <span id={descriptionId} className="field-error" role="alert">{error}</span> : hint ? <span id={descriptionId} className="muted small">{hint}</span> : null}</div>;
 }

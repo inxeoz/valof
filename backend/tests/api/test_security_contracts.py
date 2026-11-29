@@ -116,17 +116,19 @@ def test_login_throttle_returns_429_after_five_failures(client, candidate, monke
     from app.integrations.supabase_auth import supabase_auth
 
     domain._login_failures.clear()
-    monkeypatch.setattr(supabase_auth, "login", lambda *_args: (_ for _ in ()).throw(DomainError(401, "AUTH_INVALID_CREDENTIALS", "bad credentials")))
-    csrf = client.get("/api/v1/auth/csrf").json()["csrf_token"]
-    headers = {"X-CSRF-Token": csrf}
-    payload = {"email": candidate.email, "password": "wrong-password"}
-    for _ in range(5):
+    try:
+        monkeypatch.setattr(supabase_auth, "login", lambda *_args: (_ for _ in ()).throw(DomainError(401, "AUTH_INVALID_CREDENTIALS", "bad credentials")))
+        csrf = client.get("/api/v1/auth/csrf").json()["csrf_token"]
+        headers = {"X-CSRF-Token": csrf}
+        payload = {"email": candidate.email, "password": "wrong-password"}
+        for _ in range(5):
+            response = client.post("/api/v1/auth/login", headers=headers, json=payload)
+            assert response.status_code == 401
         response = client.post("/api/v1/auth/login", headers=headers, json=payload)
-        assert response.status_code == 401
-    response = client.post("/api/v1/auth/login", headers=headers, json=payload)
-    assert response.status_code == 429
-    assert response.json()["error"]["code"] == "RATE_LIMITED"
-    domain._login_failures.clear()
+        assert response.status_code == 429
+        assert response.json()["error"]["code"] == "RATE_LIMITED"
+    finally:
+        domain._login_failures.clear()
 
 
 def test_rate_limiter_returns_standard_json_error(client, monkeypatch):
@@ -136,7 +138,7 @@ def test_rate_limiter_returns_standard_json_error(client, monkeypatch):
         raise DomainError(429, "RATE_LIMITED", "Too many requests. Try again later.")
 
     monkeypatch.setattr(deps.rate_limiter, "check", reject)
-    response = client.get("/api/v1/healthz")
+    response = client.get("/healthz")
     assert response.status_code == 429
     assert response.json()["error"]["code"] == "RATE_LIMITED"
 

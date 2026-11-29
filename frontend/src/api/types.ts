@@ -200,11 +200,11 @@ export interface ReviewFlag {
   offer_id?: string;
   offer_trust_id?: string;
   reason_code: string;
-  reason?: string;
-  evidence_summary?: string;
+  detail?: string;
   state: string;
   assignee?: string | null;
-  authenticity_status?: string;
+  assignee_user_id?: string | null;
+  current_statuses?: { authenticity?: string; lifecycle?: string };
   created_at?: string;
 }
 
@@ -234,14 +234,17 @@ export interface CompanyContactConsent {
 
 export interface FraudCase {
   id: string;
+  case_id?: string;
   state: string;
-  subject: string;
-  finding: string;
+  subject_type: string;
+  subject_id?: string;
+  finding?: string;
   reason?: string;
   appeal_state?: string;
+  appeal?: { appeal_id: string; state: string; grounds: string; decision_reason?: string | null } | null;
   evidence_ids?: string[];
   decision_history?: { decision: string; reason: string; decided_at?: string }[];
-  appeals?: { appeal_id: string; state: string; grounds: string; submitted_at?: string }[];
+  assigned_reviewer_user_id?: string | null;
   assigned_reviewer?: string | null;
 }
 

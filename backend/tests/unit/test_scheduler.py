@@ -66,9 +66,13 @@ def test_scheduler_enqueues_expiry_job_on_every_interval(db_session, monkeypatch
 
     original_sleep = asyncio.sleep
     sleep_calls = []
+    stop_sleep = asyncio.Event()
 
     async def controlled_sleep(seconds):
         sleep_calls.append(seconds)
+        if len(run_calls) >= 2:
+            await stop_sleep.wait()
+            return
         await original_sleep(0)
 
     monkeypatch.setattr(main.asyncio, "sleep", controlled_sleep)

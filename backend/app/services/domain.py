@@ -371,6 +371,7 @@ ISSUANCE_COLUMN_TO_FIELD = {value: key for key, value in ISSUANCE_COLUMN_ALIASES
 ISSUANCE_FORBIDDEN = {
     "id", "company_id", "candidate_user_id", "offer_trust_id", "created_at", "updated_at",
     "submission_source", "authenticity_status", "lifecycle_status", "processing_status", "completed_at",
+    "issuer_name",
 }
 
 

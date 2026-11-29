@@ -25,7 +25,7 @@ function Metric({ label, query }: { label: string; query: { isLoading: boolean; 
   if (query.error) {
     const info = errorInfo(query.error, `${label} count unavailable.`);
     return <>
-      <span className="badge" aria-label={`${label}: Unavailable`}>{label} <strong>Unavailable</strong></span>
+      <span className="badge" role="img" aria-label={`${label}: Unavailable`}>{label} <strong>Unavailable</strong></span>
       <span className="metric-error" role="alert">{info.message} {info.action}
         {info.code && <> Code: <code>{info.code}</code></>}
         {info.requestId && <> Request ID: <code>{info.requestId}</code></>}
@@ -34,7 +34,7 @@ function Metric({ label, query }: { label: string; query: { isLoading: boolean; 
     </>;
   }
   const value = query.isLoading ? "Loading…" : String(query.data?.total ?? 0);
-  return <span className="badge" aria-label={`${label}: ${value}`}>{label} <strong>{value}</strong></span>;
+  return <span className="badge" role="img" aria-label={`${label}: ${value}`}>{label} <strong>{value}</strong></span>;
 }
 
 function CreateUserForm({ companies }: { companies: Company[] }) {
@@ -256,7 +256,7 @@ export function AdminDashboardPage() {
 
   return <>
     <PageHead title="Admin dashboard" description="Manage platform access and Company membership. Every change is recorded in the Audit Log." actions={<><Link className="btn" to="/reviewer/cases">Review queue</Link><Link className="btn" to="/admin/audit">Audit Log</Link></>} />
-    <div className="summary-strip" aria-label="Platform summary"><Metric label="Users" query={usersSummary} /><Metric label="Companies" query={companiesSummary} /><Metric label="Pending reviews" query={pendingReviews} /></div>
+    <div className="summary-strip" role="group" aria-label="Platform summary"><Metric label="Users" query={usersSummary} /><Metric label="Companies" query={companiesSummary} /><Metric label="Pending reviews" query={pendingReviews} /></div>
     <div className="admin-columns"><CreateUserForm companies={companies} /><CreateCompanyForm onCreated={(company) => setSelectedCompanyId(company.id)} /></div>
     <UsersTable companies={companies} />
     <CompaniesPanel companies={companies} loading={companiesQuery.isLoading} error={companiesQuery.error} onRetry={() => void companiesQuery.refetch()} selectedId={selectedId} onSelect={setSelectedCompanyId} />

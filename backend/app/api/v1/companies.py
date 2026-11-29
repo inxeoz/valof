@@ -98,6 +98,7 @@ def patch_company_member(company_id: str, user_id: str, payload: MemberPatch, re
 def company_offers(company_id: str, authenticity_status: str | None = None, lifecycle_status: str | None = None, limit: int = 20, offset: int = 0, user: User = Depends(current_user), db: Session = Depends(get_db)):
     company_access(db, user, company_id)
     limit = max(1, min(limit, 100))
+    offset = max(0, offset)
     query = db.query(Offer).filter(Offer.company_id == company_id)
     if authenticity_status:
         query = query.filter(Offer.authenticity_status == authenticity_status)

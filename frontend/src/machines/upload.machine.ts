@@ -46,6 +46,7 @@ export interface UploadContext {
   mimeType: string | null;
   sizeBytes: number;
   sha256: string | null;
+  pageCount: number;
   quoteId: string | null;
   quoteCredits: number;
   documentId: string | null;
@@ -64,7 +65,7 @@ export interface UploadContext {
 }
 
 const initialContext: UploadContext = {
-  file: null, mimeType: null, sizeBytes: 0, sha256: null, quoteId: null, quoteCredits: 0,
+  file: null, mimeType: null, sizeBytes: 0, sha256: null, pageCount: 0, quoteId: null, quoteCredits: 0,
   documentId: null, jobId: null, extractedFields: {}, confirmedFields: {}, modelUsed: null,
   errorCode: null, error: null, attempts: 0, analysisConsentId: null, consentExpiresAt: null,
   resultOfferId: null, completion: null, previousState: "idle",
@@ -73,7 +74,7 @@ const initialContext: UploadContext = {
 const canRetry = (state: UploadContext["previousState"]) => ({ context }: { context: UploadContext }) => context.previousState === state && context.attempts < 2;
 
 const clearSensitive: Partial<UploadContext> = {
-  file: null, sha256: null, extractedFields: {}, confirmedFields: {}, analysisConsentId: null, consentExpiresAt: null,
+  file: null, sha256: null, pageCount: 0, extractedFields: {}, confirmedFields: {}, analysisConsentId: null, consentExpiresAt: null,
 };
 
 export const uploadMachine = setup({
@@ -129,7 +130,7 @@ export const uploadMachine = setup({
       if (input.size > MAX_BYTES) throw new Error("UPLOAD_TOO_LARGE");
       return { hash: await sha256(input), pages: await pageCount(input) };
     }),
-    quote: fromPromise(async ({ input }: { input: { file: File; consentId: string } }) => api.ingestQuote({ mime_type: input.file.type, size_bytes: input.file.size, page_count: await pageCount(input.file), analysis_consent_id: input.consentId })),
+    quote: fromPromise(async ({ input }: { input: { file: File; consentId: string; pageCount: number } }) => api.ingestQuote({ mime_type: input.file.type, size_bytes: input.file.size, page_count: input.pageCount, analysis_consent_id: input.consentId })),
     upload: fromPromise(async ({ input }: { input: { file: File; quoteId: string; consentId: string } }) => {
       const form = new FormData();
       form.set("file", input.file);
@@ -176,9 +177,9 @@ export const uploadMachine = setup({
   id: "upload", initial: "idle",
   context: { ...initialContext },
   states: {
-    idle: { on: { SELECT_FILE: { target: "validatingFile", actions: assign({ file: ({ event }) => event.file, mimeType: ({ event }) => event.file.type, sizeBytes: ({ event }) => event.file.size, errorCode: null, completion: null }) }, SWITCH_TO_STRUCTURED: { target: "idle", actions: assign(() => ({ ...initialContext })) }, RESET: { target: "idle", actions: assign(() => ({ ...initialContext })) } } },
+    idle: { on: { SELECT_FILE: { target: "validatingFile", actions: assign({ file: ({ event }) => event.file, mimeType: ({ event }) => event.file.type, sizeBytes: ({ event }) => event.file.size, pageCount: 0, errorCode: null, completion: null }) }, SWITCH_TO_STRUCTURED: { target: "idle", actions: assign(() => ({ ...initialContext })) }, RESET: { target: "idle", actions: assign(() => ({ ...initialContext })) } } },
     validatingFile: {
-      invoke: { src: "validate", input: ({ context }) => context.file!, onDone: { guard: "withinSizeLimit", target: "consentReview", actions: assign({ sha256: ({ event }) => event.output.hash, previousState: "consentReview" }) }, onError: { target: "failure", actions: assign({ error: ({ event }) => event.error, errorCode: ({ event }) => errorCode(event.error, "UPLOAD_INVALID_TYPE"), previousState: "idle", attempts: ({ context }) => context.attempts + 1 }) } },
+      invoke: { src: "validate", input: ({ context }) => context.file!, onDone: { guard: "withinSizeLimit", target: "consentReview", actions: assign({ sha256: ({ event }) => event.output.hash, pageCount: ({ event }) => event.output.pages, previousState: "consentReview" }) }, onError: { target: "failure", actions: assign({ error: ({ event }) => event.error, errorCode: ({ event }) => errorCode(event.error, "UPLOAD_INVALID_TYPE"), previousState: "idle", attempts: ({ context }) => context.attempts + 1 }) } },
       on: { VALIDATE_FAIL: { target: "failure", actions: assign({ errorCode: ({ event }) => event.code, previousState: "idle", attempts: ({ context }) => context.attempts + 1 }) } },
     },
     consentReview: { on: {
@@ -196,7 +197,7 @@ export const uploadMachine = setup({
       SWITCH_TO_STRUCTURED: { target: "idle", actions: assign(() => ({ ...initialContext })) },
     } },
     quoting: {
-      invoke: { src: "quote", input: ({ context }) => ({ file: context.file!, consentId: context.analysisConsentId! }), onDone: { target: "quoteReview", actions: assign({ quoteId: ({ event }) => event.output.quote_id, quoteCredits: ({ event }) => event.output.credits, previousState: "quoteReview" }) }, onError: { target: "failure", actions: assign({ error: ({ event }) => event.error, errorCode: ({ event }) => errorCode(event.error, "EXTERNAL_UNAVAILABLE"), previousState: "quoting", attempts: ({ context }) => context.attempts + 1 }) } },
+      invoke: { src: "quote", input: ({ context }) => ({ file: context.file!, consentId: context.analysisConsentId!, pageCount: context.pageCount }), onDone: { target: "quoteReview", actions: assign({ quoteId: ({ event }) => event.output.quote_id, quoteCredits: ({ event }) => event.output.credits, previousState: "quoteReview" }) }, onError: { target: "failure", actions: assign({ error: ({ event }) => event.error, errorCode: ({ event }) => errorCode(event.error, "EXTERNAL_UNAVAILABLE"), previousState: "quoting", attempts: ({ context }) => context.attempts + 1 }) } },
     },
     uploading: {
       invoke: { src: "upload", input: ({ context }) => ({ file: context.file!, quoteId: context.quoteId!, consentId: context.analysisConsentId! }), onDone: { target: "extracting", actions: assign({ documentId: ({ event }) => event.output.document_id, jobId: ({ event }) => event.output.job_id, previousState: "uploading" }) }, onError: { target: "failure", actions: assign({ error: ({ event }) => event.error, errorCode: ({ event }) => errorCode(event.error, "UPLOAD_FAILED"), previousState: "uploading", attempts: ({ context }) => context.attempts + 1 }) } },

@@ -63,6 +63,7 @@ def offer_payload(offer: Offer) -> dict:
 
 def add_check(db, offer: Offer, code: str, result: str, explanation: str, expected=None, observed=None, source="DECISION_ENGINE", source_ref=None, limitation="") -> VerificationCheck:
     existing = db.query(VerificationCheck).filter_by(offer_id=offer.id, check_code=code).order_by(VerificationCheck.created_at.desc()).first()
+    previous_result = existing.result if existing else None
     if existing:
         existing.result = result
         existing.explanation = explanation
@@ -75,7 +76,13 @@ def add_check(db, offer: Offer, code: str, result: str, explanation: str, expect
     db.flush()
     ref = source_ref or f"{offer.id}:{code}:{iso()}"
     evidence = db.query(VerificationEvidence).filter_by(offer_id=offer.id, source_type=source, source_ref=ref).first()
-    if not evidence:
+    if evidence:
+        evidence.summary = explanation
+        evidence.limitation = limitation or "Supporting Evidence only."
+        evidence.observed_value = json.dumps(observed, default=str) if observed is not None else None
+        if previous_result != result or not evidence.retrieved_at:
+            evidence.retrieved_at = iso()
+    else:
         db.add(VerificationEvidence(offer_id=offer.id, check_id=check.id, source_type=source, source_ref=ref, field_name=code, summary=explanation, observed_value=json.dumps(observed, default=str) if observed is not None else None, limitation=limitation or "Supporting Evidence only.", retrieved_at=iso()))
     return check
 
@@ -183,6 +190,9 @@ def decide(db, offer: Offer, actor=None, request_id=None) -> tuple[str, str, str
 
     offer.authenticity_status = status
     offer.updated_at = iso()
-    if previous != status:
-        audit(db, actor=actor, actor_type=actor.role if actor else "DECISION_ENGINE", action="AUTHENTICITY_CHANGED", subject_type="OFFER", subject_id=offer.id, offer_id=offer.id, metadata={"previous_status": previous, "new_status": status, "reason_code": reason}, reason=reason, request_id=request_id)
+    db.flush()
+    latest = db.query(AuditLog).filter_by(offer_id=offer.id, action="AUTHENTICITY_CHANGED").order_by(AuditLog.occurred_at.desc()).first()
+    latest_reason = load(latest.metadata_json, {}).get("reason_code") if latest else None
+    if previous != status or latest_reason != reason:
+        audit(db, actor=actor, actor_type=actor.role if actor else "DECISION_ENGINE", action="AUTHENTICITY_CHANGED", subject_type="OFFER", subject_id=offer.id, offer_id=offer.id, metadata={"previous_status": previous, "new_status": status, "previous_reason_code": latest_reason, "reason_code": reason}, reason=reason, request_id=request_id)
     return status, reason, explanation

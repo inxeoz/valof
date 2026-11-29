@@ -655,6 +655,21 @@ def run_enrolled_path(
         "Issuance did not return an OfferTrust ID",
     )
     print(f"PASS enrolled: issued {issuance['offer_trust_id']}")
+    issuance_offer_id = issuance.get("offer_id")
+    require(isinstance(issuance_offer_id, str) and issuance_offer_id, "Issuance returned no Offer ID")
+    issued = offer_detail(candidate, issuance_offer_id)
+    require(issued.get("authenticity_status") == "VERIFIED", "HR-issued Offer is not VERIFIED")
+    issued_report = passport(candidate, issuance_offer_id)
+    require(
+        issued_report["authenticity"].get("reason_code") == "ISSUANCE_RECORD_MATCH",
+        "Issued Passport does not identify the issuance-record rule",
+    )
+    issued_rows = evidence(candidate, issuance_offer_id)
+    require(
+        any(row.get("source_type") == "ISSUANCE_RECORD" for row in issued_rows),
+        "Issued Offer has no issuance-record Evidence",
+    )
+    print("PASS enrolled: issued Offer is VERIFIED with issuance Evidence")
 
     submission = {
         "company_legal_name": legal_name,
@@ -684,24 +699,20 @@ def run_enrolled_path(
     offer_id = created.get("offer_id")
     require(isinstance(offer_id, str) and offer_id, "Structured submission returned no offer_id")
     wait_for_job(candidate, created.get("job_id"), options)
-    offer = wait_for_offer(candidate, offer_id, options, "VERIFIED")
-    require(offer.get("lifecycle_status") == "OFFERED", "Verified Offer lifecycle is not OFFERED")
+    offer = wait_for_offer(candidate, offer_id, options, "PENDING_VERIFICATION")
+    require(offer.get("lifecycle_status") == "OFFERED", "Duplicate Offer lifecycle is not OFFERED")
+    flags = offer.get("review_flags") or []
+    require(
+        any(flag.get("reason_code") == "DUPLICATE_OFFER" for flag in flags),
+        "Matching submission has no duplicate Review Flag",
+    )
     report = passport(candidate, offer_id)
     assert_passport_contract(report)
     require(
-        report["authenticity"].get("status") == "VERIFIED",
-        "Passport does not report VERIFIED",
+        report["authenticity"].get("status") == "PENDING_VERIFICATION",
+        "Duplicate submission changed authenticity automatically",
     )
-    require(
-        report["authenticity"].get("reason_code") == "ISSUANCE_RECORD_MATCH",
-        "Verified Passport does not identify the issuance-record rule",
-    )
-    rows = evidence(candidate, offer_id)
-    require(
-        any(row.get("source_type") == "ISSUANCE_RECORD" for row in rows),
-        "Verified Offer has no issuance-record Evidence",
-    )
-    print("PASS enrolled: matching submission is VERIFIED with issuance Evidence")
+    print("PASS enrolled: matching submission is flagged as duplicate without changing status")
 
     compensation = {"ctc_paise", "fixed_paise", "variable_paise"}
     assert_compensation_hidden(offer_detail(hr, offer_id), compensation, "Before Consent")

@@ -19,15 +19,10 @@ def get_consent(db, consent_id):
 
 
 def consent_response(row, include_approved=True):
-    result = {"consent_id": row.consent_display_id, "id": row.id, "offer_id": row.offer_id, "offer_trust_id": db_get_offer_trust(row.offer_id), "requester_user_id": row.requester_user_id, "purpose": row.purpose, "requested_fields": load(row.requested_fields_json, []), "state": row.state, "reason": row.reason, "created_at": row.created_at, "decided_at": row.decided_at, "expires_at": row.expires_at, "revoked_at": row.revoked_at}
+    result = {"consent_id": row.consent_display_id, "id": row.id, "offer_id": row.offer_id, "offer_trust_id": row.offer_id, "requester_user_id": row.requester_user_id, "purpose": row.purpose, "requested_fields": load(row.requested_fields_json, []), "state": row.state, "reason": row.reason, "created_at": row.created_at, "decided_at": row.decided_at, "expires_at": row.expires_at, "revoked_at": row.revoked_at}
     if include_approved:
         result["approved_fields"] = load(row.approved_fields_json, [])
     return result
-
-
-def db_get_offer_trust(offer_id):
-    # Kept out of serializers to avoid an ORM session in response shaping.
-    return offer_id
 
 
 @router.post("/consent-requests", status_code=201, dependencies=[Depends(csrf_required)])

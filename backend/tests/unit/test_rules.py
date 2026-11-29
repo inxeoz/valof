@@ -234,3 +234,76 @@ def test_issuance_revision_rejects_company_id_and_invalid_values(db_session):
         assert raised.value.code == "VALIDATION_FAILED"
     db_session.expire_all()
     assert db_session.get(Offer, offer.id).company_id == company.id
+
+
+def test_add_check_refreshes_existing_evidence_and_keeps_provenance(db_session):
+    import json
+
+    from app.models import VerificationEvidence
+    from app.rules.decision import add_check
+
+    offer, _company, _candidate = make_offer(db_session)
+    check = add_check(db_session, offer, "COMPANY_CONFIRMATION", "PENDING_EXTERNAL_CONFIRMATION", "Company confirmation is outstanding.", source="COMPANY_CONFIRMATION", source_ref="VR-evidence-refresh")
+    db_session.flush()
+    evidence = db_session.query(VerificationEvidence).filter_by(offer_id=offer.id, source_type="COMPANY_CONFIRMATION", source_ref="VR-evidence-refresh").one()
+    evidence.raw_ref = "evidence/raw.json"
+    evidence.model_name = "beam-free"
+    evidence.snapshot_at = "2026-11-28T00:00:00Z"
+    evidence.retrieved_at = "2026-01-01T00:00:00Z"
+    db_session.flush()
+
+    updated = add_check(db_session, offer, "COMPANY_CONFIRMATION", "PASSED", "Company confirmed every field.", observed=["job_title"], source="COMPANY_CONFIRMATION", source_ref="VR-evidence-refresh", limitation="Authenticated HR response.")
+    db_session.flush()
+    db_session.refresh(evidence)
+    assert updated.id == check.id
+    assert evidence.summary == "Company confirmed every field."
+    assert evidence.limitation == "Authenticated HR response."
+    assert json.loads(evidence.observed_value) == ["job_title"]
+    assert evidence.retrieved_at != "2026-01-01T00:00:00Z"
+    assert evidence.raw_ref == "evidence/raw.json"
+    assert evidence.model_name == "beam-free"
+    assert evidence.snapshot_at == "2026-11-28T00:00:00Z"
+    stable_at = evidence.retrieved_at
+    add_check(
+        db_session, offer, "COMPANY_CONFIRMATION", "PASSED", "Company confirmed every field.",
+        observed=["job_title"], source="COMPANY_CONFIRMATION", source_ref="VR-evidence-refresh",
+        limitation="Authenticated HR response.",
+    )
+    db_session.flush()
+    db_session.refresh(evidence)
+    assert evidence.retrieved_at == stable_at
+
+
+def test_same_status_reason_change_updates_passport_and_audits_once(db_session):
+    from datetime import timedelta
+
+    from app.core.audit import load
+    from app.core.security import iso, utcnow
+    from app.models import AuditLog
+    from app.rules.serializers import authenticity_projection
+
+    offer, _company, candidate = make_offer(db_session)
+    offer.authenticity_status = "PENDING_VERIFICATION"
+    request = _request(db_session, offer, candidate, "AWAITING_RESPONSE", ["company_legal_name", "candidate_full_name", "job_title", "issue_date"], [], iso(utcnow() + timedelta(hours=1)))
+    db_session.commit()
+
+    assert decide(db_session, offer)[:2] == ("PENDING_VERIFICATION", "CONFIRMATION_OUTSTANDING")
+    audits = db_session.query(AuditLog).filter_by(action="AUTHENTICITY_CHANGED").all()
+    assert len(audits) == 1
+    assert load(audits[0].metadata_json)["reason_code"] == "CONFIRMATION_OUTSTANDING"
+
+    request.state = "DENIED"
+    request.response_reason = "The company denied this offer with a clear reason."
+    db_session.commit()
+
+    assert decide(db_session, offer)[:2] == ("PENDING_VERIFICATION", "DENIAL_AWAITING_REVIEW")
+    latest = db_session.query(AuditLog).filter_by(action="AUTHENTICITY_CHANGED").order_by(AuditLog.occurred_at.desc()).first()
+    changed = load(latest.metadata_json)
+    assert db_session.query(AuditLog).filter_by(action="AUTHENTICITY_CHANGED").count() == 2
+    assert changed["previous_status"] == "PENDING_VERIFICATION" == changed["new_status"]
+    assert changed["previous_reason_code"] == "CONFIRMATION_OUTSTANDING"
+    assert changed["reason_code"] == "DENIAL_AWAITING_REVIEW"
+    assert authenticity_projection(db_session, offer)["reason_code"] == "DENIAL_AWAITING_REVIEW"
+
+    decide(db_session, offer)
+    assert db_session.query(AuditLog).filter_by(action="AUTHENTICITY_CHANGED").count() == 2

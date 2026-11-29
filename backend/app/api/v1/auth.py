@@ -75,7 +75,9 @@ def patch_profile(payload: ProfilePatch, request: Request, user: User = Depends(
 @router.get("/me/audit-logs")
 def my_audit(limit: int = 20, offset: int = 0, user: User = Depends(current_user), db: Session = Depends(get_db)):
     limit = max(1, min(limit, 100))
-    rows, total = audit_query(db, user, limit=limit, offset=offset)
+    company_id = user.company_id if user.role == "HR" else None
+    actor_user_id = user.id if user.role == "HR" and not company_id else None
+    rows, total = audit_query(db, user, company_id=company_id, actor_user_id=actor_user_id, limit=limit, offset=offset)
     return {"items": [audit_response(row) for row in rows], "total": total, "limit": limit, "offset": offset}
 
 

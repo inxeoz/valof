@@ -84,8 +84,3 @@ def extraction_raw_ref(key: str) -> str:
 
 def parse_extraction_raw_ref(value: str | None) -> str | None:
     return value.removeprefix(EXTRACTION_RAW_REF_PREFIX) if value and value.startswith(EXTRACTION_RAW_REF_PREFIX) else None
-
-
-def constant_time_equal(left: str, right: str) -> bool:
-    import hmac
-    return hmac.compare_digest(left, right)

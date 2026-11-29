@@ -2,6 +2,7 @@
 from datetime import timedelta
 
 from sqlalchemy import or_, select
+from sqlalchemy.orm import joinedload
 
 from app.api.deps import offer_visible
 from app.core.audit import audit, dump, load, next_display_id
@@ -239,7 +240,7 @@ def audit_query(db, actor, *, company_id=None, assigned_only=False, limit=20, of
     if subject_id:
         query = query.filter(AuditLog.subject_id == subject_id)
     total = query.count()
-    rows = query.order_by(AuditLog.occurred_at.desc()).offset(offset).limit(limit).all()
+    rows = query.options(joinedload(AuditLog.actor)).order_by(AuditLog.occurred_at.desc()).offset(max(0, offset)).limit(limit).all()
     return rows, total
 
 
