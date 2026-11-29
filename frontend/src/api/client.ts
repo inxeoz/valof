@@ -1,18 +1,6 @@
 import type { Page } from "./types";
 
-export function backendApiBase(value: unknown = import.meta.env.VITE_BACKEND_URL): string {
-  if (typeof value !== "string" || !value.trim()) return "/api/v1";
-  const backendUrl = value.trim().replace(/\/+$/, "");
-  try {
-    const parsed = new URL(backendUrl);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "/api/v1";
-  } catch {
-    return "/api/v1";
-  }
-  return `${backendUrl}/api/v1`;
-}
-
-const API_BASE = backendApiBase();
+const API_BASE = "/api/v1";
 let csrfToken: string | null = null;
 
 export class ApiError extends Error {
@@ -81,7 +69,6 @@ async function fetchResponse(input: RequestInfo | URL, init?: RequestInit): Prom
 }
 
 function csrfFromCookie(): string | null {
-  if (new URL(API_BASE, window.location.origin).origin !== window.location.origin) return null;
   const cookie = document.cookie.split(";").map((item) => item.trim()).find((item) => item.startsWith("ot_csrf="));
   return cookie ? decodeURIComponent(cookie.slice("ot_csrf=".length)) : null;
 }

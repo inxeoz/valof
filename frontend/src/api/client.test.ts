@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, apiRequest, backendApiBase, clearCsrfToken } from "./client";
+import { ApiError, apiRequest, clearCsrfToken } from "./client";
 
 function errorResponse(status: number, error: unknown, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify({ error }), { status, headers: { "Content-Type": "application/json", ...headers } });
@@ -8,22 +8,6 @@ function errorResponse(status: number, error: unknown, headers: Record<string, s
 async function failedRequest(path: string, options: Parameters<typeof apiRequest>[1] = {}): Promise<unknown> {
   return apiRequest(path, options).catch((error: unknown) => error);
 }
-
-describe("backendApiBase", () => {
-  it("uses same-origin API routes when no backend URL is configured", () => {
-    expect(backendApiBase("")).toBe("/api/v1");
-    expect(backendApiBase(undefined)).toBe("/api/v1");
-  });
-
-  it("normalizes an absolute backend origin without duplicating slashes", () => {
-    expect(backendApiBase(" https://api.example.com/ ")).toBe("https://api.example.com/api/v1");
-  });
-
-  it("rejects invalid or non-HTTP backend URLs", () => {
-    expect(backendApiBase("not-a-url")).toBe("/api/v1");
-    expect(backendApiBase("file:///tmp/api")).toBe("/api/v1");
-  });
-});
 
 describe("apiRequest errors", () => {
   beforeEach(() => {

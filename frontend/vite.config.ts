@@ -7,26 +7,15 @@ import { loadEnv } from "vite";
 const frontendDir = fileURLToPath(new URL(".", import.meta.url));
 
 export default defineConfig(({ mode }) => {
-  const frontendViteEnv = loadEnv(mode, frontendDir, "VITE_");
-  const frontendProxyEnv = loadEnv(mode, frontendDir, "BACKENDURL");
-  const backendUrl = process.env.VITE_BACKEND_URL
-    || frontendViteEnv.VITE_BACKEND_URL
-    || process.env.BACKENDURL
-    || frontendProxyEnv.BACKENDURL;
-  const publicBackendUrl = mode === "test"
-    ? ""
-    : process.env.VITE_BACKEND_URL
-      || frontendViteEnv.VITE_BACKEND_URL
-      || "";
+  const frontendConfigEnv = loadEnv(mode, frontendDir, "CONFIG_");
+  const backendUrl = process.env.CONFIG_BACKENDURL
+    || frontendConfigEnv.CONFIG_BACKENDURL;
   const proxy = backendUrl
     ? Object.fromEntries(["/api", "/healthz", "/readyz"].map((path) => [path, { target: backendUrl, changeOrigin: true }]))
     : undefined;
   return {
     plugins: [react(), tailwindcss()],
     envDir: frontendDir,
-    define: {
-      "import.meta.env.VITE_BACKEND_URL": JSON.stringify(publicBackendUrl),
-    },
     server: { port: 5173, proxy },
     test: { environment: "jsdom", setupFiles: ["./src/test/setup.ts"], include: ["src/**/*.test.{ts,tsx}"], restoreMocks: true },
   };

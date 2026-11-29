@@ -9,21 +9,21 @@ From the repository root, configure `backend/.env` and start the backend. Then c
 ```bash
 cd frontend
 cp .env.example .env
-# Set BACKENDURL in .env, for example:
-# BACKENDURL=http://127.0.0.1:8000
+# Set CONFIG_BACKENDURL in .env, for example:
+# CONFIG_BACKENDURL=http://127.0.0.1:8000
 npm install
 npm run dev
 ```
 
-Open `http://localhost:5173`. In local development, `BACKENDURL` sets the Vite proxy target for `/api`, `/healthz` and `/readyz`. Use an origin only; do not append `/api/v1`.
+Open `http://localhost:5173`. In local development, `CONFIG_BACKENDURL` sets the Vite proxy target for `/api`, `/healthz` and `/readyz`. Use an origin only; do not append `/api/v1`.
 
-For a built deployment, set `VITE_BACKEND_URL` to the backend origin and rebuild the frontend. Leave it empty to use same-origin `/api/v1` requests behind a reverse proxy. Direct cross-origin use requires the frontend origin in backend `CORS_ORIGINS`; cross-site cookies also require `COOKIE_SECURE=true` and `COOKIE_SAMESITE=none`.
+The browser always calls same-origin `/api/v1`. For deployment, set the private `CONFIG_BACKENDURL` value in your platform's Config section. The included Vercel Edge proxy at `api/[...path].ts` reads it server-side and forwards `/api/*` to the backend. Do not add a `VITE_` prefix: Vite exposes those values in the browser bundle.
 
-Vite reads environment values at startup. Rebuild production assets after changing `VITE_BACKEND_URL`.
+If you deploy through a different reverse proxy, configure it to forward `/api/*` to `CONFIG_BACKENDURL` instead. Vite reads config values at startup; restart the dev server after changing `CONFIG_BACKENDURL`.
 
 The app uses the backend login flow. The browser keeps the `ot_session` cookie and sends the CSRF token on every mutation. No Supabase password or token is handled by this frontend.
 
-Vite exposes only `VITE_BACKEND_URL` from `frontend/.env`; other `VITE_*` values are not injected by the project config. Backend secrets are never included in the browser bundle.
+The frontend bundle contains no backend origin. `CONFIG_BACKENDURL` is read only by local Vite config and the deployed Edge proxy.
 
 ## Checks
 

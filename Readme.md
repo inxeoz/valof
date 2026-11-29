@@ -94,7 +94,7 @@ In a second terminal:
 ```bash
 cd frontend
 cp .env.example .env
-# Set BACKENDURL in .env to the backend origin.
+# Set CONFIG_BACKENDURL in .env to the backend origin.
 npm install
 npm run dev
 ```
