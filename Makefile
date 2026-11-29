@@ -15,4 +15,4 @@ check-frontend:
 	cd frontend && npm run build
 
 check-demo:
-	$(PYTHON) scripts/offer_trust_demo.py --env-file $(if $(wildcard backend/.env.local),backend/.env.local,.env)
+	$(PYTHON) scripts/offer_trust_demo.py --env-file $(if $(wildcard backend/.env.local),backend/.env.local,backend/.env)

@@ -70,10 +70,10 @@ in `scripts/offer_trust_demo.py`.
 
 - Python 3.11+ and `uv`
 - Node.js 20+ and npm
-- Supabase project credentials in the ignored root `.env` file
+- Supabase and database credentials in the ignored `backend/.env` file
 - A deployment-provided `APP_JWT_SECRET` and `SEED_PASSWORD` for local demo users
 
-Do not commit `.env`, `backend/.env.local`, databases, uploaded documents, or
+Do not commit `backend/.env`, `backend/.env.local`, `frontend/.env`, databases, uploaded documents, or
 raw evidence. Seeded accounts must be confirmed because Supabase email
 confirmation is enabled.
 
@@ -93,8 +93,8 @@ In a second terminal:
 
 ```bash
 cd frontend
-cp .env.example .env.local
-# Set BACKENDURL in .env.local to the backend origin.
+cp .env.example .env
+# Set BACKENDURL in .env to the backend origin.
 npm install
 npm run dev
 ```

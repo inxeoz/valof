@@ -84,4 +84,4 @@ make check
 
 This runs backend Ruff checks and tests, frontend checks, and then the HTTP
 integration check. The backend must already be running for the final step.
-`make check-demo` uses `backend/.env.local` when present, otherwise root `.env`.
+`make check-demo` uses `backend/.env.local` when present, otherwise `backend/.env`.

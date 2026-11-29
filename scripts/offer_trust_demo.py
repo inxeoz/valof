@@ -57,7 +57,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--env-file",
         type=Path,
-        default=Path(__file__).resolve().parents[1] / ".env",
+        default=Path(__file__).resolve().parents[1] / "backend" / ".env.local",
         help="dotenv file to read; process environment values take precedence",
     )
     parser.add_argument(

@@ -5,6 +5,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT_DIR = Path(__file__).resolve().parents[3]
+BACKEND_DIR = Path(__file__).resolve().parents[2]
 
 
 def normalize_database_url(value: str | None) -> str | None:
@@ -20,7 +21,7 @@ def normalize_database_url(value: str | None) -> str | None:
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=(ROOT_DIR / ".env", Path(__file__).resolve().parents[2] / ".env.local"),
+        env_file=(BACKEND_DIR / ".env", BACKEND_DIR / ".env.local"),
         extra="ignore",
         case_sensitive=False,
     )

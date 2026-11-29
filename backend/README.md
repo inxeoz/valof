@@ -2,7 +2,7 @@
 
 ## Run locally
 
-From the repository root, keep the supplied `.env` file. The backend loads it automatically.
+From the repository root, keep the supplied `backend/.env` file. The backend loads it automatically; values in `backend/.env.local` override it.
 
 ```bash
 cd backend
@@ -31,7 +31,7 @@ The requested local Admin is confirmed and can sign in. Its generated password i
 
 ## Configuration assumptions
 
-- `APP_JWT_SECRET` signs the OfferTrust session cookie. `JWT_SECRET` is accepted as a compatibility fallback because the supplied `.env` predates SRD section 23.
+- `APP_JWT_SECRET` signs the OfferTrust session cookie. `JWT_SECRET` is accepted as a compatibility fallback for older environment examples.
 - `DATABASE_URL` is normalized by removing only `pgbouncer=true`. Alembic uses `DIRECT_URL`.
 - `SUPABASE_STORAGE_BUCKET` is optional in this build. Uploaded files and raw evidence stay in private local directories with `0700` directories and `0600` files.
 - External integration keys are optional at runtime. A failed source becomes Evidence with an `UNAVAILABLE` result and never proves or rejects an Offer.
@@ -39,7 +39,7 @@ The requested local Admin is confirmed and can sign in. Its generated password i
 
 ## Disposable local demo environment
 
-`backend/.env.local` is ignored by Git and loaded after the root `.env`. Use it for generated local-only credentials. Do not commit it or print its values.
+`backend/.env.local` is ignored by Git and loaded after `backend/.env`. Use it for generated local-only credentials. Do not commit it or print its values.
 
 Generate local-only values without printing them. The command keeps values that are already present:
 

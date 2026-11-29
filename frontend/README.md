@@ -4,12 +4,12 @@ React, TypeScript, Vite, React Query, XState and Tailwind CSS.
 
 ## Local run
 
-From the repository root, configure `.env` and start the backend. Then configure the frontend backend URL:
+From the repository root, configure `backend/.env` and start the backend. Then configure the frontend backend URL:
 
 ```bash
 cd frontend
-cp .env.example .env.local
-# Set BACKENDURL in .env.local, for example:
+cp .env.example .env
+# Set BACKENDURL in .env, for example:
 # BACKENDURL=http://127.0.0.1:8000
 npm install
 npm run dev
@@ -23,7 +23,7 @@ Vite reads environment values at startup. Rebuild production assets after changi
 
 The app uses the backend login flow. The browser keeps the `ot_session` cookie and sends the CSRF token on every mutation. No Supabase password or token is handled by this frontend.
 
-Vite exposes only `VITE_BACKEND_URL` from the root `.env`; other `VITE_*` values are not injected by the project config. Backend secrets are never included in the browser bundle.
+Vite exposes only `VITE_BACKEND_URL` from `frontend/.env`; other `VITE_*` values are not injected by the project config. Backend secrets are never included in the browser bundle.
 
 ## Checks
 
@@ -37,7 +37,7 @@ npm run build
 
 `npm run test:all` runs typecheck, lint, unit tests and the production build. Playwright needs its Chromium browser installed once with `npx playwright install chromium`.
 
-The live demo tests read the ignored root `.env` and `backend/.env.local`. Set `OFFERTRUST_CANDIDATE_PASSWORD` or `SEED_PASSWORD` for the Candidate test, and `OFFERTRUST_ENROLLED_HR_PASSWORD` or `SEED_PASSWORD` for the HR test. Live tests do not enable traces or screenshots, so credentials are not retained in Playwright artifacts.
+The live demo tests read `backend/.env` and `backend/.env.local`. Set `OFFERTRUST_CANDIDATE_PASSWORD` or `SEED_PASSWORD` for the Candidate test, and `OFFERTRUST_ENROLLED_HR_PASSWORD` or `SEED_PASSWORD` for the HR test. Live tests do not enable traces or screenshots, so credentials are not retained in Playwright artifacts.
 
 ## Workspaces
 
