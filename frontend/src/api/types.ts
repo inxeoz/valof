@@ -184,9 +184,8 @@ export interface Consent {
 
 export interface VerificationRequest {
   id: string;
+  request_id?: string;
   offer_trust_id: string;
-  candidate_name: string;
-  job_title: string;
   requested_fields: string[];
   confirmed_fields?: string[];
   expires_at: string;
@@ -211,11 +210,26 @@ export interface ReviewFlag {
 
 export interface FraudReport {
   report_id: string;
+  id?: string;
   offer_id?: string;
   subject_type: string;
-  allegation: string;
+  subject_id?: string;
   state: string;
   created_at: string;
+}
+
+export interface VerificationRequestSummary extends VerificationRequest {
+  candidate_name: string;
+  job_title: string;
+}
+
+export interface CompanyContactConsent {
+  consent_id: string;
+  id: string;
+  state: string;
+  approved_fields: string[];
+  expires_at: string;
+  grant_id: string | null;
 }
 
 export interface FraudCase {

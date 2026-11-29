@@ -18,6 +18,7 @@ from app.services.notifications import (
 def create_candidate_contact_consent(db, actor, offer, requested_fields, expires_at, request_id=None):
     if parse_iso(expires_at.isoformat()) <= utcnow():
         raise DomainError(400, "VALIDATION_FAILED", "Consent expiry must be in the future.")
+    expires_at = min(expires_at, utcnow() + timedelta(days=settings.compensation_grant_ttl_days))
     allowed = {"company_legal_name", "candidate_full_name", "job_title", "department", "issue_date", "acceptance_deadline", "joining_date", "ctc_paise", "fixed_paise", "variable_paise", "joining_bonus_paise", "other_components_paise", "hr_email"}
     if not requested_fields or not set(requested_fields).issubset(allowed):
         raise DomainError(400, "VALIDATION_FAILED", "Invalid company-contact field scope.")
@@ -25,7 +26,7 @@ def create_candidate_contact_consent(db, actor, offer, requested_fields, expires
         consent_display_id=next_display_id(db, "CONSENT", "CR"), offer_id=offer.id,
         candidate_user_id=actor.id, requester_user_id=actor.id, purpose="COMPANY_CONTACT",
         requested_fields_json=dump(requested_fields), approved_fields_json=dump(requested_fields),
-        state="APPROVED", decided_at=iso(), expires_at=expires_at.isoformat().replace("+00:00", "Z"),
+        state="APPROVED", decided_at=iso(), expires_at=iso(expires_at),
     )
     db.add(consent)
     db.flush()
@@ -38,6 +39,8 @@ def create_verification_request(db, actor, offer, payload, request_id=None):
     consent = db.get(Consent, payload.consent_id) or db.scalar(select(Consent).where(Consent.consent_display_id == payload.consent_id))
     if not consent or consent.candidate_user_id != actor.id or consent.purpose != "COMPANY_CONTACT" or consent.state != "APPROVED" or consent.revoked_at or parse_iso(consent.expires_at) <= utcnow():
         raise DomainError(403, "CONSENT_REQUIRED", "Active company-contact Consent is required.")
+    if consent.offer_id != offer.id:
+        raise DomainError(403, "CONSENT_REQUIRED", "The Consent belongs to another Offer.")
     if not set(payload.requested_fields).issubset(set(load(consent.approved_fields_json, []))):
         raise DomainError(403, "CONSENT_REQUIRED", "The Consent does not cover every requested field.")
     company = db.get(Company, payload.company_id) if payload.company_id else None

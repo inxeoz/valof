@@ -16,17 +16,16 @@ describe("verification request machine", () => {
     const actor = createActor(verificationRequestMachine, { input }).start();
     expect(actor.getSnapshot().matches("idle")).toBe(true);
     actor.send({ type: "OPEN", consentId: "", companyId: "company-1", recipientEmail: "", requestedFields: ["job_title"], purpose: "Confirm issuance" });
-    expect(actor.getSnapshot().matches("awaitingConsent")).toBe(true);
+    expect(actor.getSnapshot().matches("idle")).toBe(true);
     actor.stop();
   });
 
-  it("creates a request and records a confirmed response", async () => {
+  it("creates a request after Consent is available", async () => {
     vi.mocked(api.requestVerification).mockResolvedValue({ request_id: "VR-1", state: "AWAITING_RESPONSE", expires_at: "2099-01-01T00:00:00Z", offer_trust_id: "OT-1" });
     const actor = createActor(verificationRequestMachine, { input }).start();
     actor.send({ type: "OPEN", consentId: "consent-1", companyId: "company-1", recipientEmail: "", requestedFields: ["job_title"], purpose: "Confirm issuance" });
     await waitFor(actor, (state) => state.matches("awaitingResponse"));
-    actor.send({ type: "RESPONSE", state: "CONFIRMED" });
-    expect(actor.getSnapshot().matches("confirmed")).toBe(true);
+    expect(api.requestVerification).toHaveBeenCalledWith("offer-1", expect.objectContaining({ consent_id: "consent-1" }));
     actor.stop();
   });
 

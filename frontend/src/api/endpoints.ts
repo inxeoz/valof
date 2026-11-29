@@ -1,5 +1,5 @@
 import { apiRequest, listRequest } from "./client";
-import type { AdminUser, AdminUserInput, AdminUserResult, AuditLog, Company, CompanyInput, CompanyMember, CompanyOfferInput, Consent, ConsentGrant, EvidenceItem, FraudCase, FraudReport, MembershipRole, NotificationItem, OfferDetail, OfferFields, OfferSummary, Page, Passport, ReviewFlag, StructuredOffer, VerificationRequest } from "./types";
+import type { AdminUser, AdminUserInput, AdminUserResult, AuditLog, Company, CompanyInput, CompanyMember, CompanyOfferInput, CompanyContactConsent, Consent, ConsentGrant, EvidenceItem, FraudCase, FraudReport, MembershipRole, NotificationItem, OfferDetail, OfferFields, OfferSummary, Page, Passport, ReviewFlag, StructuredOffer, VerificationRequest, VerificationRequestSummary } from "./types";
 
 export interface StructuredResult { offer_id: string; offer_trust_id: string; authenticity_status: string; lifecycle_status: string; processing_status: string; job_id: string }
 export interface CompanyOfferResult { offer_id: string; offer_trust_id: string; issuance_record_id: string; version_no: number; issued_at: string }
@@ -26,7 +26,8 @@ export const api = {
   evidence: (id: string) => listRequest<EvidenceItem>(`/offers/${id}/evidence`),
   submitOffer: (body: StructuredOffer) => apiRequest<StructuredResult>("/offers/structured", { method: "POST", body }),
   lifecycle: (id: string, lifecycle_status: string, reason: string) => apiRequest(`/offers/${id}/lifecycle`, { method: "POST", body: { lifecycle_status, reason } }),
-  reportOffer: (id: string, allegation: string) => apiRequest<FraudReport>(`/offers/${id}/fraud-report`, { method: "POST", body: { allegation, evidence_ids: [] } }),
+  reportOffer: (id: string, allegation: string) => apiRequest<FraudReport>(`/offers/${id}/fraud-report`, { method: "POST", body: { subject_type: "OFFER", subject_id: id, allegation, evidence_ids: [] } }),
+  submitReport: (body: { subject_type: "CANDIDATE" | "HR_USER" | "COMPANY" | "OFFER"; subject_id: string; allegation: string }) => apiRequest<FraudReport>("/fraud-reports", { method: "POST", body: { ...body, evidence_ids: [] } }),
   reports: () => listRequest<FraudReport>("/fraud-reports/mine"),
   audit: (companyId = "") => listRequest<AuditLog>(companyId ? `/companies/${companyId}/audit-logs` : "/admin/audit-logs"),
   myAudit: () => listRequest<AuditLog>("/me/audit-logs"),
@@ -36,9 +37,10 @@ export const api = {
   revokeConsent: (id: string, reason: string) => apiRequest(`/consents/${id}/revoke`, { method: "POST", body: { reason } }),
   companyOffers: (companyId: string) => listRequest<OfferSummary>(`/companies/${companyId}/offers`),
   issueOffer: (companyId: string, body: CompanyOfferInput) => apiRequest<CompanyOfferResult>(`/companies/${companyId}/offers`, { method: "POST", body }),
-  verificationRequests: (query?: Record<string, string | undefined>) => listRequest<VerificationRequest>("/verification-requests", query),
+  verificationRequests: (query?: Record<string, string | undefined>) => listRequest<VerificationRequestSummary>("/verification-requests", query),
   verificationRequest: (id: string) => apiRequest<VerificationRequest>(`/verification-requests/${id}`),
   respondVerification: (id: string, outcome: string, confirmed_fields: string[], reason: string) => apiRequest(`/verification-requests/${id}/respond`, { method: "POST", body: { outcome, confirmed_fields, reason } }),
+  createOfferConsent: (offerId: string, requested_fields: string[], expires_at: string) => apiRequest<CompanyContactConsent>(`/offers/${offerId}/consents`, { method: "POST", body: { purpose: "COMPANY_CONTACT", requested_fields, expires_at } }),
   requestVerification: (offerId: string, body: { consent_id: string; company_id: string | null; recipient_email?: string; requested_fields: string[]; purpose: string }) => apiRequest<VerificationResult>(`/offers/${offerId}/verification-request`, { method: "POST", body }),
   consentGrants: (companyId: string) => listRequest<ConsentGrant>(`/companies/${companyId}/consent-grants`),
   requestConsent: (body: { offer_trust_id: string; purpose: string; requested_fields: string[]; expires_at: string }) => apiRequest<{ consent_id: string; state: string; expires_at: string }>("/consent-requests", { method: "POST", body }),

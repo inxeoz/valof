@@ -19,19 +19,71 @@ def _get(url: str, *, params=None, headers=None) -> httpx.Response:
         raise ExternalUnavailable("PUBLIC_SOURCE") from error
 
 
+GOVAPI_DATASET_ID = settings.govapi_dataset_id or "4dbe5667-7b6b-41d7-82af-211562424d9a"
+GOVAPI_PAGE_SIZE = 100
+GOVAPI_PAGE_CAP = 20
+SNAPSHOT_CAVEAT = "Dated government snapshot; not live MCA21 and not offer issuance evidence."
+
+
+def _snapshot_at(payload: dict) -> datetime | None:
+    metadata = payload.get("metadata")
+    if isinstance(metadata, list):
+        metadata = metadata[0] if metadata else {}
+    if not isinstance(metadata, dict):
+        metadata = {}
+    for key in ("datasetMetadataDate", "dataset_metadata_date", "metadataDate", "metadata_date", "last_update", "lastUpdated"):
+        value = metadata.get(key) or payload.get(key)
+        if not value:
+            continue
+        try:
+            parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+            return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed
+        except ValueError:
+            continue
+    return None
+
+
 def govapi(cin: str, legal_name: str) -> IntegrationResult:
     now = datetime.now(UTC)
-    if not settings.govapi or not settings.govapi_dataset_id:
-        return IntegrationResult("GOVAPI", "UNAVAILABLE", {}, now, limitation="GOVAPI key or dataset ID is not configured.")
+    if not settings.govapi:
+        return IntegrationResult("GOVAPI", "UNAVAILABLE", {}, now, limitation="GOVAPI key is not configured. " + SNAPSHOT_CAVEAT)
+    filter_name, filter_value = ("CIN", cin.strip().upper()) if cin else ("CompanyName", legal_name)
+    if not filter_value:
+        return IntegrationResult("GOVAPI", "EMPTY", {"records": [], "record_count": 0}, now, limitation=SNAPSHOT_CAVEAT)
+    url = "https://api.data.gov.in/resource/" + GOVAPI_DATASET_ID
+    records: list[dict] = []
+    snapshot_at = None
+    offset = 0
+    capped = False
     try:
-        response = _get("https://api.data.gov.in/resource/" + settings.govapi_dataset_id, params={"api-key": settings.govapi, "limit": 100})
-        records = response.json().get("records", [])
-        key = next((key for key in records[0] if key.lower().replace(" ", "_") in {"cin", "corporate_identification_number"} if records), None)
-        normalized = cin.upper().replace(" ", "")
-        matches = [row for row in records if key and str(row.get(key, "")).upper().replace(" ", "") == normalized]
-        return IntegrationResult("GOVAPI", "OK" if matches else "EMPTY", {"records": matches, "record_count": len(records)}, now, limitation="Dated government snapshot; not live MCA21 and not offer issuance evidence.")
-    except Exception:
-        return IntegrationResult("GOVAPI", "ERROR", {}, now, limitation="GOVAPI could not be reached.")
+        for _page in range(GOVAPI_PAGE_CAP):
+            response = _get(url, params={
+                "api-key": settings.govapi, "format": "json",
+                f"filters[{filter_name}]": filter_value, "offset": offset, "limit": GOVAPI_PAGE_SIZE,
+            })
+            payload = response.json()
+            if not isinstance(payload, dict):
+                raise ValueError("GOVAPI response is not an object")
+            page = payload.get("records") or []
+            if not isinstance(page, list):
+                raise ValueError("GOVAPI records are not a list")
+            records.extend(page)
+            snapshot_at = snapshot_at or _snapshot_at(payload)
+            offset += len(page)
+            total = payload.get("total", payload.get("count"))
+            if len(page) < GOVAPI_PAGE_SIZE or (total is not None and str(total).isdigit() and offset >= int(total)):
+                break
+        else:
+            capped = True
+    except (ExternalUnavailable, ValueError, TypeError, KeyError):
+        return IntegrationResult("GOVAPI", "ERROR", {}, now, limitation="GOVAPI could not be reached. " + SNAPSHOT_CAVEAT)
+    matches = [row for row in records if isinstance(row, dict) and str(row.get(filter_name, "")) == filter_value]
+    limitation = SNAPSHOT_CAVEAT + (" Partial results: the page cap was reached." if capped else "")
+    return IntegrationResult(
+        "GOVAPI", "OK" if matches else "EMPTY",
+        {"records": matches, "record_count": len(records), "filter": {filter_name: filter_value}, "pages": min(GOVAPI_PAGE_CAP, max(1, (offset + GOVAPI_PAGE_SIZE - 1) // GOVAPI_PAGE_SIZE))},
+        now, snapshot_at=snapshot_at, limitation=limitation,
+    )
 
 
 def dns(domain: str) -> IntegrationResult:

@@ -7,7 +7,16 @@ from app.api.deps import offer_visible
 from app.core.audit import audit, dump, load, next_display_id
 from app.core.errors import DomainError
 from app.core.security import iso, parse_iso, utcnow
-from app.models import Appeal, AuditLog, FraudCase, FraudReport, Offer, User, VerificationEvidence
+from app.models import (
+    Appeal,
+    AuditLog,
+    FraudCase,
+    FraudRegistryFinding,
+    FraudReport,
+    Offer,
+    User,
+    VerificationEvidence,
+)
 from app.models import FraudCase as FraudReportCase
 from app.rules.decision import decide
 from app.services.notifications import (
@@ -47,11 +56,51 @@ def submit_fraud_report(db, actor, payload, offer_id=None, request_id=None):
     return report
 
 
+APPEAL_OUTCOME_STATES = {"UPHELD": "CLOSED_UPHELD", "OVERTURNED": "CLOSED_OVERTURNED"}
+
+
+def open_fraud_case(db, actor, report, assignee_user_id, request_id=None):
+    if actor.role not in {"REVIEWER", "ADMIN"}:
+        raise DomainError(403, "AUTH_FORBIDDEN", "Reviewer or Admin access is required.")
+    if db.query(FraudCase).filter_by(report_id=report.id).first():
+        raise DomainError(409, "CONFLICT", "A case already exists for this report.")
+    if report.state != "REPORTED":
+        raise DomainError(400, "STATE_CONFLICT", "This report is not awaiting review.")
+    assignee_id = assignee_user_id or (actor.id if actor.role == "REVIEWER" else None)
+    if not assignee_id:
+        raise DomainError(400, "VALIDATION_FAILED", "Assign an active Reviewer or Admin to this case.")
+    assignee = db.get(User, assignee_id)
+    if not assignee or not assignee.is_active or assignee.role not in {"REVIEWER", "ADMIN"}:
+        raise DomainError(400, "VALIDATION_FAILED", "Assign an active Reviewer or Admin to this case.")
+    offer = db.get(Offer, report.offer_id) if report.offer_id else None
+    case = FraudReportCase(
+        report_id=report.id,
+        case_display_id=next_display_id(db, "FRAUD_CASE", "FC"),
+        subject_type=report.subject_type,
+        subject_id=report.subject_id,
+        assigned_reviewer_user_id=assignee.id,
+        state="UNDER_REVIEW",
+        evidence_json=report.evidence_json,
+    )
+    db.add(case)
+    report.state = "UNDER_REVIEW"
+    report.updated_at = iso()
+    db.flush()
+    audit(db, actor=actor, actor_type=actor.role, action="FRAUD_CASE_OPENED", subject_type="FRAUD_CASE", subject_id=case.id, offer_id=offer.id if offer else None, metadata={"report_id": report.id, "report_display_id": report.report_display_id, "assigned_reviewer_user_id": assignee.id, "subject_type": report.subject_type, "subject_id": report.subject_id}, request_id=request_id)
+    on_fraud_report_state_changed(db, report, offer, "UNDER_REVIEW", case.id, request_id)
+    db.commit()
+    return case
+
+
 def review_decision(db, actor, flag, payload, request_id=None):
-    if actor.role != "REVIEWER":
-        raise DomainError(403, "AUTH_FORBIDDEN", "Only a Reviewer can decide a Review Flag.")
+    if actor.role not in {"REVIEWER", "ADMIN"}:
+        raise DomainError(403, "AUTH_FORBIDDEN", "Only a Reviewer or Admin can decide a Review Flag.")
     if not payload.reason or not payload.reason.strip():
         raise DomainError(422, "REVIEW_REASON_REQUIRED", "A reason is required.")
+    if flag.state != "OPEN":
+        raise DomainError(400, "STATE_CONFLICT", "This Review Flag is no longer open.")
+    if actor.role != "ADMIN" and flag.assignee_user_id != actor.id:
+        raise DomainError(403, "REGISTRY_RESTRICTED", "This Review Flag is not assigned to you.")
     offer = db.get(Offer, flag.offer_id)
     if not offer:
         raise DomainError(404, "NOT_FOUND", "Offer not found.")
@@ -71,7 +120,7 @@ def review_decision(db, actor, flag, payload, request_id=None):
         db.add(case)
         db.flush()
         fraud_case_id = case.id
-    audit(db, actor=actor, actor_type="REVIEWER", action="REVIEW_DECISION_RECORDED", subject_type="REVIEW_FLAG", subject_id=flag.id, offer_id=offer.id, metadata={"decision": payload.decision, "fraud_case_id": fraud_case_id, "review_flag_id": flag.id}, reason=payload.reason, request_id=request_id)
+    audit(db, actor=actor, actor_type=actor.role, action="REVIEW_DECISION_RECORDED", subject_type="REVIEW_FLAG", subject_id=flag.id, offer_id=offer.id, metadata={"decision": payload.decision, "fraud_case_id": fraud_case_id, "review_flag_id": flag.id}, reason=payload.reason, request_id=request_id)
     on_review_decision(db, offer, payload.decision, flag.id, request_id)
     db.flush()
     status, _reason_code, _explanation = decide(db, offer, actor, request_id)
@@ -81,6 +130,8 @@ def review_decision(db, actor, flag, payload, request_id=None):
 
 
 def fraud_decision(db, actor, case, payload, request_id=None):
+    if actor.role not in {"REVIEWER", "ADMIN"}:
+        raise DomainError(403, "REGISTRY_RESTRICTED", "Reviewer or Admin access is required.")
     if actor.role != "ADMIN" and case.assigned_reviewer_user_id != actor.id:
         raise DomainError(403, "REGISTRY_RESTRICTED", "This fraud case is not assigned to you.")
     if payload.decision not in {"SUBSTANTIATED", "NOT_SUBSTANTIATED", "DISMISSED", "UPHELD", "OVERTURNED"}:
@@ -89,42 +140,54 @@ def fraud_decision(db, actor, case, payload, request_id=None):
         raise DomainError(422, "REVIEW_REASON_REQUIRED", "A reason is required.")
     if payload.decision in {"SUBSTANTIATED", "NOT_SUBSTANTIATED", "DISMISSED"} and case.state != "UNDER_REVIEW":
         raise DomainError(400, "STATE_CONFLICT", "This case is no longer under review.")
-    if payload.decision in {"UPHELD", "OVERTURNED"} and case.state not in {"SUBSTANTIATED", "APPEALED"}:
+    if payload.decision in APPEAL_OUTCOME_STATES and case.state not in {"SUBSTANTIATED", "APPEALED"}:
         raise DomainError(400, "STATE_CONFLICT", "No substantiated finding is available to decide on appeal.")
     if payload.decision == "SUBSTANTIATED" and not load(case.evidence_json, []):
         raise DomainError(400, "STATE_CONFLICT", "A substantiated finding requires Evidence.")
-    case.state = payload.decision
+    appeal = db.query(Appeal).filter_by(case_id=case.id).first() if payload.decision in APPEAL_OUTCOME_STATES else None
+    if payload.decision in APPEAL_OUTCOME_STATES and not appeal:
+        raise DomainError(400, "STATE_CONFLICT", "No appeal is pending for this decision.")
+    report = db.get(FraudReport, case.report_id)
     case.reason_text = payload.reason
-    if payload.decision == "SUBSTANTIATED":
-        case.finding_text = payload.reason
-        case.notified_at = iso()
     case.decided_by_user_id = actor.id
     case.decided_at = iso()
-    report = db.get(FraudReport, case.report_id)
     report.state = payload.decision
     report.updated_at = iso()
-    appeal = db.query(Appeal).filter_by(case_id=case.id).first()
-    if payload.decision in {"UPHELD", "OVERTURNED"}:
-        if not appeal:
-            raise DomainError(400, "STATE_CONFLICT", "No appeal is pending for this decision.")
-        appeal.state = payload.decision
+    if payload.decision == "SUBSTANTIATED":
+        case.state = payload.decision
+        case.finding_text = payload.reason
+        case.notified_at = iso()
+        for finding in db.query(FraudRegistryFinding).filter_by(case_id=case.id, active=True).all():
+            finding.active = False
+        db.add(FraudRegistryFinding(case_id=case.id, subject_type=case.subject_type, subject_id=case.subject_id, finding=case.finding_text, evidence_references=case.evidence_json or dump([]), reviewer_user_id=actor.id, reason=payload.reason, active=True, created_at=iso()))
+    elif payload.decision in APPEAL_OUTCOME_STATES:
+        final_state = APPEAL_OUTCOME_STATES[payload.decision]
+        case.state = final_state
+        report.state = final_state
+        appeal.state = final_state
         appeal.decided_by_user_id = actor.id
         appeal.decision_reason = payload.reason
         appeal.decided_at = iso()
-        report.state = "APPEALED"
-        case.state = "APPEALED"
-    audit(db, actor=actor, actor_type=actor.role, action="FRAUD_DECISION_RECORDED", subject_type="FRAUD_CASE", subject_id=case.id, offer_id=report.offer_id, metadata={"decision": payload.decision}, reason=payload.reason, request_id=request_id)
+        active_findings = db.query(FraudRegistryFinding).filter_by(case_id=case.id, active=True).all()
+        if payload.decision == "OVERTURNED":
+            for finding in active_findings:
+                finding.active = False
+        elif not active_findings:
+            db.add(FraudRegistryFinding(case_id=case.id, subject_type=case.subject_type, subject_id=case.subject_id, finding=case.finding_text or payload.reason, evidence_references=case.evidence_json or dump([]), reviewer_user_id=actor.id, reason=payload.reason, active=True, created_at=iso()))
+    else:
+        case.state = payload.decision
+    db.flush()
+    audit(db, actor=actor, actor_type=actor.role, action="FRAUD_DECISION_RECORDED", subject_type="FRAUD_CASE", subject_id=case.id, offer_id=report.offer_id, metadata={"decision": payload.decision, "case_state": case.state}, reason=payload.reason, request_id=request_id)
     offer = db.get(Offer, report.offer_id) if report.offer_id else None
     on_fraud_report_state_changed(db, report, offer, payload.decision, f"{case.id}:{payload.decision}", request_id)
     if payload.decision == "SUBSTANTIATED":
         on_registry_finding(db, case, offer, case.id, request_id)
-    if payload.decision in {"UPHELD", "OVERTURNED"} and appeal:
-        on_appeal_state_changed(db, appeal, case, offer, payload.decision, appeal.id, request_id)
-    if appeal and payload.decision in {"UPHELD", "OVERTURNED"}:
-        audit(db, actor=actor, actor_type=actor.role, action="APPEAL_DECIDED", subject_type="APPEAL", subject_id=appeal.id, offer_id=report.offer_id, metadata={"decision": payload.decision}, reason=payload.reason, request_id=request_id)
+    if appeal:
+        on_appeal_state_changed(db, appeal, case, offer, appeal.state, appeal.id, request_id)
+        audit(db, actor=actor, actor_type=actor.role, action="APPEAL_DECIDED", subject_type="APPEAL", subject_id=appeal.id, offer_id=report.offer_id, metadata={"decision": payload.decision, "state": appeal.state}, reason=payload.reason, request_id=request_id)
+    registry_visible = bool(db.query(FraudRegistryFinding).filter_by(case_id=case.id, active=True).first())
     db.commit()
-    return {"case_id": case.case_display_id, "state": case.state, "registry_visible": payload.decision == "SUBSTANTIATED", "decided_by_user_id": actor.id, "reason": payload.reason, "decided_at": case.decided_at}
-
+    return {"case_id": case.case_display_id, "state": case.state, "appeal_state": appeal.state if appeal else None, "registry_visible": registry_visible, "decided_by_user_id": actor.id, "reason": payload.reason, "decided_at": case.decided_at}
 
 
 def submit_appeal(db, actor, case, payload, request_id=None):

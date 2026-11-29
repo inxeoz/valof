@@ -1,6 +1,9 @@
 
-from app.core.audit import load
-from app.core.security import parse_iso, utcnow
+from datetime import timedelta
+
+from app.core.audit import audit, load
+from app.core.config import settings
+from app.core.security import iso, parse_iso, utcnow
 from app.models import (
     AuditLog,
     Company,
@@ -36,6 +39,14 @@ def user_response(user: User, memberships=None):
     return {"id": user.id, "email": user.email, "role": user.role, "full_name": user.full_name, "company_id": user.company_id, "memberships": [{"company_id": item.company_id, "role": item.role, "is_active": item.is_active} for item in rows], "is_active": user.is_active, "email_verified_at": user.email_verified_at}
 
 
+def grant_expiry(grant: CompensationSharingGrant):
+    """Cap a grant at the configured lifetime measured from its issue time."""
+    issued_at = parse_iso(grant.issued_at)
+    if not issued_at:
+        return utcnow()
+    return min(parse_iso(grant.expires_at), issued_at + timedelta(days=settings.compensation_grant_ttl_days))
+
+
 def active_grant(db, user: User, offer: Offer):
     if user.role == "CANDIDATE" and offer.candidate_user_id == user.id:
         return None
@@ -44,9 +55,35 @@ def active_grant(db, user: User, offer: Offer):
     if user.role != "HR" or not offer.company_id:
         return None
     for grant in db.query(CompensationSharingGrant).filter_by(offer_id=offer.id, company_id=offer.company_id, revoked_at=None).all():
-        if grant.grantee_user_id == user.id and parse_iso(grant.expires_at) > utcnow():
+        if grant.grantee_user_id != user.id:
+            continue
+        expiry = grant_expiry(grant)
+        if expiry > utcnow():
+            grant.expires_at = iso(expiry)
             return grant
     return None
+
+
+def audit_compensation_disclosure(db, user: User, offer: Offer, detail: dict, request_id: str | None = None):
+    """Record one disclosure for each view that exposes granted money fields."""
+    if user.role != "HR" or not detail["compensation_visible"]:
+        return None
+    grant = active_grant(db, user, offer)
+    if not grant:
+        return None
+    row = audit(
+        db,
+        actor=user,
+        actor_type="HR",
+        action="COMPENSATION_DISCLOSED",
+        subject_type="OFFER",
+        subject_id=offer.id,
+        offer_id=offer.id,
+        metadata={"fields": [field for field in detail["visible_fields"] if field in MONEY_FIELDS], "consent_id": grant.consent_id, "grant_id": grant.id},
+        request_id=request_id,
+    )
+    db.commit()
+    return row
 
 
 def offer_list_item(offer: Offer, flag_count=0):

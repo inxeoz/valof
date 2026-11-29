@@ -27,6 +27,22 @@ describe("consent machine", () => {
     actor.stop();
   });
 
+  it("uses the revoke event reason and retries a failed revoke from Approved", async () => {
+    vi.mocked(api.revokeConsent).mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce({});
+    const actor = createActor(consentMachine, { input: { ...input, selectedFields: ["fixed_paise"], decision: "APPROVED" } }).start();
+
+    actor.send({ type: "REVOKE", reason: "No longer needed" });
+    await waitFor(actor, (state) => state.matches("failure"));
+    expect(api.revokeConsent).toHaveBeenCalledWith("CR-1", "No longer needed");
+
+    actor.send({ type: "RETRY" });
+    expect(actor.getSnapshot().matches("approved")).toBe(true);
+    actor.send({ type: "REVOKE", reason: "No longer needed" });
+    await waitFor(actor, (state) => state.matches("revoked"));
+    expect(api.revokeConsent).toHaveBeenLastCalledWith("CR-1", "No longer needed");
+    actor.stop();
+  });
+
   it("retains a canonical decision failure and clears it on retry and success", async () => {
     vi.mocked(api.consentDecision)
       .mockRejectedValueOnce(new ApiError(409, "STATE_CONFLICT", "This Consent was already decided.", { source: "HR" }, "req-consent-1"))

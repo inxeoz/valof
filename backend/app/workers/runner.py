@@ -4,11 +4,12 @@ from datetime import date
 
 from sqlalchemy import select, update
 
-from app.core.audit import audit, dump, load
+from app.core.audit import audit, dump, extraction_raw_ref, load
 from app.core.database import session_scope
 from app.core.errors import DomainError, normalize_request_id, safe_traceback
 from app.core.security import iso, parse_iso, utcnow
 from app.integrations import public_sources
+from app.integrations.opencode import map_extracted_text
 from app.models import (
     Offer,
     OfferDocument,
@@ -74,11 +75,13 @@ def _evidence(db, offer, source, result, check_code, summary, limitation, ref):
 def collect_evidence(db, offer):
     from urllib.parse import urlsplit
     company_website = offer.website
-    domain = urlsplit(company_website if "://" in company_website else "https://" + company_website).hostname if company_website else None
+    website_domain = urlsplit(company_website if "://" in company_website else "https://" + company_website).hostname if company_website else None
+    email_domain = offer.hr_email.rsplit("@", 1)[-1].lower() if offer.hr_email and "@" in offer.hr_email else None
+    domains = [item for item in dict.fromkeys([website_domain, email_domain]) if item]
     if offer.cin:
         result = public_sources.govapi(offer.cin, offer.company_legal_name_submitted)
         _evidence(db, offer, "GOVAPI", result, "CIN_MATCH", "Exact CIN lookup in the configured GOVAPI snapshot.", result.limitation, "cin:" + offer.cin)
-    if domain:
+    for domain in domains:
         for source, check, call in (
             ("DNS", "DOMAIN_PRESENT", public_sources.dns),
             ("RDAP", "RDAP_PRESENT", public_sources.rdap),
@@ -88,6 +91,18 @@ def collect_evidence(db, offer):
             _evidence(db, offer, source, result, check, f"{source} supporting check for {domain}.", result.limitation, "domain:" + domain)
 
 
+EXTRACTION_FIELDS = [field for field in StructuredOfferRequest.model_fields if field not in {"document_id", "analysis_consent_id"}]
+DETERMINISTIC_PROMPT_VERSION = "deterministic-v1"
+
+
+def _adapi_text(payload: dict) -> str | None:
+    for key in ("text", "raw_text", "extracted_text", "content"):
+        value = payload.get(key)
+        if isinstance(value, str) and value.strip():
+            return value
+    return None
+
+
 def _run_ingest(db, job):
     document = db.get(OfferDocument, job.document_id)
     if not document:
@@ -95,8 +110,12 @@ def _run_ingest(db, job):
     payload = load(job.payload_json, {})
     structured = payload.get("structured")
     if structured:
-        StructuredOfferRequest.model_validate(structured)
         extracted = structured
+        provenance = {
+            "extraction_method": "STRUCTURED", "model_name": None,
+            "prompt_version": DETERMINISTIC_PROMPT_VERSION,
+            "raw_ref": evidence_store.write_json({"source": "STRUCTURED", "fields": extracted})[1],
+        }
     else:
         from app.integrations.adapi import extract_document
         from app.integrations.base import ExternalUnavailable
@@ -106,15 +125,39 @@ def _run_ingest(db, job):
             document.ingestion_state = "FAILED"
             db.commit()
             raise DomainError(502, "EXTERNAL_UNAVAILABLE", "ADAPI extraction is unavailable. Use structured entry instead.") from error
+        adapi_ref = evidence_store.write_json({"source": "ADAPI", "payload": result.payload})[1]
         extracted = result.payload.get("fields") or {}
+        if extracted:
+            provenance = {
+                "extraction_method": "ADAPI", "model_name": None,
+                "prompt_version": DETERMINISTIC_PROMPT_VERSION, "raw_ref": adapi_ref,
+            }
+        else:
+            text = _adapi_text(result.payload)
+            mapped = map_extracted_text(text, EXTRACTION_FIELDS) if text else None
+            extracted = (mapped or {}).payload.get("fields") if mapped and mapped.status == "OK" else {}
+            provenance = {
+                "extraction_method": "OPENCODE" if extracted else "ADAPI",
+                "model_name": mapped.payload.get("model_name") if mapped and extracted else None,
+                "prompt_version": mapped.payload.get("prompt_version") if mapped and extracted else DETERMINISTIC_PROMPT_VERSION,
+                "raw_ref": mapped.raw_ref if mapped else adapi_ref,
+            }
     required = ("company_legal_name", "candidate_full_name", "job_title", "issue_date")
     if not all(extracted.get(field) for field in required):
         document.ingestion_state = "FAILED"
         db.commit()
         raise DomainError(502, "EXTERNAL_UNAVAILABLE", "ADAPI did not return the required Offer fields. Use structured entry instead.")
-    StructuredOfferRequest.model_validate(extracted)
-    for field, value in extracted.items():
-        db.add(OfferExtractedField(offer_id=None, document_id=document.id, field_name=field, value_text=str(value) if value is not None else None, extraction_method="STRUCTURED" if structured else "ADAPI", model_name=None, mapping_version="1"))
+    normalized = StructuredOfferRequest.model_validate(extracted).model_dump(mode="json", exclude_unset=True)
+    for field, value in normalized.items():
+        if field in {"document_id", "analysis_consent_id"}:
+            continue
+        db.add(OfferExtractedField(
+            offer_id=None, document_id=document.id, field_name=field,
+            value_text=str(value) if value is not None else None,
+            extraction_method=provenance["extraction_method"], model_name=provenance["model_name"],
+            mapping_version=provenance["prompt_version"],
+            source_text=extraction_raw_ref(provenance["raw_ref"]) if provenance["raw_ref"] else None,
+        ))
     document.ingestion_state = "COMPLETED"
     db.commit()
 
@@ -131,17 +174,17 @@ def run_job(job_id: str):
         if claimed.rowcount != 1:
             return
         job = db.get(ProcessingJob, job_id)
-        offer = db.get(Offer, job.offer_id) if job.offer_id else None
-        if offer:
-            offer.processing_status = "PROCESSING"
+        job_offer = db.get(Offer, job.offer_id) if job.offer_id else None
+        if job_offer:
+            job_offer.processing_status = "PROCESSING"
         db.commit()
         try:
-            if job.job_type == "COLLECT_EVIDENCE" and offer:
-                collect_evidence(db, offer)
-                decide(db, offer)
-                on_evidence_status_changed(db, offer, job.id)
-                offer.processing_status = "COMPLETED"
-                offer.completed_at = iso()
+            if job.job_type == "COLLECT_EVIDENCE" and job_offer:
+                collect_evidence(db, job_offer)
+                decide(db, job_offer)
+                on_evidence_status_changed(db, job_offer, job.id)
+                job_offer.processing_status = "COMPLETED"
+                job_offer.completed_at = iso()
             elif job.job_type == "INGEST_EXTRACT":
                 _run_ingest(db, job)
                 job = db.get(ProcessingJob, job.id)
@@ -149,27 +192,27 @@ def run_job(job_id: str):
                 for request in db.query(VerificationRequest).filter_by(state="AWAITING_RESPONSE").all():
                     if parse_iso(request.expires_at) <= utcnow():
                         request.state = "EXPIRED"
-                        offer = db.get(Offer, request.offer_id)
-                        if offer:
-                            add_check(db, offer, "COMPANY_CONFIRMATION", "NOT_AVAILABLE", "The Company did not respond before the confirmation request expired. Non-response is not a denial.", source="COMPANY_CONFIRMATION", source_ref=request.request_display_id)
-                            decide(db, offer)
+                        related_offer = db.get(Offer, request.offer_id)
+                        if related_offer:
+                            add_check(db, related_offer, "COMPANY_CONFIRMATION", "NOT_AVAILABLE", "The Company did not respond before the confirmation request expired. Non-response is not a denial.", source="COMPANY_CONFIRMATION", source_ref=request.request_display_id)
+                            decide(db, related_offer)
                         audit(db, actor_type="SYSTEM", action="VERIFICATION_REQUEST_EXPIRED", subject_type="VERIFICATION_REQUEST", subject_id=request.id, offer_id=request.offer_id, metadata={"outcome": "EXPIRED"})
                 today = date.today()
-                for offer in db.query(Offer).filter(Offer.lifecycle_status.in_(("OFFERED", "ACCEPTED"))).all():
-                    if offer.acceptance_deadline and date.fromisoformat(offer.acceptance_deadline) < today:
-                        previous_status = offer.lifecycle_status
-                        offer.lifecycle_status = "EXPIRED"
-                        offer.updated_at = iso()
-                        audit(db, actor_type="SYSTEM", action="LIFECYCLE_CHANGED", subject_type="OFFER", subject_id=offer.id, offer_id=offer.id, metadata={"previous_status": previous_status, "new_status": "EXPIRED", "reason_code": "ACCEPTANCE_DEADLINE_PASSED"})
-                        on_lifecycle_changed(db, offer, "EXPIRED", f"{job.id}:{offer.id}")
+                for overdue_offer in db.query(Offer).filter(Offer.lifecycle_status.in_(("OFFERED", "ACCEPTED"))).all():
+                    if overdue_offer.acceptance_deadline and date.fromisoformat(overdue_offer.acceptance_deadline) < today:
+                        previous_status = overdue_offer.lifecycle_status
+                        overdue_offer.lifecycle_status = "EXPIRED"
+                        overdue_offer.updated_at = iso()
+                        audit(db, actor_type="SYSTEM", action="LIFECYCLE_CHANGED", subject_type="OFFER", subject_id=overdue_offer.id, offer_id=overdue_offer.id, metadata={"previous_status": previous_status, "new_status": "EXPIRED", "reason_code": "ACCEPTANCE_DEADLINE_PASSED"})
+                        on_lifecycle_changed(db, overdue_offer, "EXPIRED", f"{job.id}:{overdue_offer.id}")
             else:
                 raise DomainError(500, "PROCESSING_FAILED", "Unsupported job type")
             job.state = "COMPLETED"
             job.finished_at = iso()
-            if offer:
-                offer.processing_status = "COMPLETED"
-                offer.completed_at = iso()
-                audit(db, actor_type="SYSTEM", action="EVIDENCE_RECORDED", subject_type="OFFER", subject_id=offer.id, offer_id=offer.id, metadata={"job_id": job.id})
+            if job_offer:
+                job_offer.processing_status = "COMPLETED"
+                job_offer.completed_at = iso()
+                audit(db, actor_type="SYSTEM", action="EVIDENCE_RECORDED", subject_type="OFFER", subject_id=job_offer.id, offer_id=job_offer.id, metadata={"job_id": job.id})
             db.commit()
         except Exception as error:
             db.rollback()

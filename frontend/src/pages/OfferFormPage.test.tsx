@@ -26,6 +26,11 @@ function renderPage() {
   return render(<MemoryRouter initialEntries={["/candidate/offers/new?tab=upload"]}><QueryClientProvider client={queryClient}><OfferFormPage /><LocationProbe /></QueryClientProvider></MemoryRouter>);
 }
 
+function renderStructuredPage() {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(<MemoryRouter initialEntries={["/candidate/offers/new"]}><QueryClientProvider client={queryClient}><OfferFormPage /><LocationProbe /></QueryClientProvider></MemoryRouter>);
+}
+
 function chooseFile() {
   fireEvent.change(screen.getByLabelText("Offer document"), { target: { files: [new File(["offer"], "offer.png", { type: "image/png" })] } });
 }
@@ -75,6 +80,23 @@ describe("OfferFormPage document path", () => {
     expect(uploadApi.submitOffer).toHaveBeenCalledWith(expect.objectContaining({ ctc_paise: 120000000, document_id: "doc-1", analysis_consent_id: "consent-1" }));
     expect(sessionStorage.getItem("offertrust-offer-draft")).toBeNull();
     await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/candidate/offers/offer-1"));
+  });
+
+  it("stores only backend-accepted structured fields with a valid work mode", () => {
+    renderStructuredPage();
+    fireEvent.change(screen.getByLabelText("Legal name"), { target: { value: "Acme Technologies" } });
+    fireEvent.change(screen.getByLabelText("Job title"), { target: { value: "Software Engineer" } });
+    fireEvent.change(screen.getByLabelText("Issue date"), { target: { value: "2026-11-29" } });
+    fireEvent.change(screen.getByLabelText("CTC per year (INR)"), { target: { value: "12,00,000" } });
+    fireEvent.click(screen.getByRole("button", { name: "Review submission" }));
+
+    const draft = JSON.parse(sessionStorage.getItem("offertrust-offer-draft") ?? "{}") as Record<string, unknown>;
+    const allowed = ["company_legal_name", "candidate_full_name", "job_title", "currency", "issue_date", "cin", "website", "gstin", "hr_email", "department", "employment_type", "work_mode", "acceptance_deadline", "joining_date", "ctc_paise", "fixed_paise", "variable_paise", "joining_bonus_paise", "other_components_paise"];
+    expect(Object.keys(draft).every((key) => allowed.includes(key))).toBe(true);
+    expect(draft.work_mode).toBe("ON_SITE");
+    expect(draft.ctc_paise).toBe(120000000);
+    expect(draft.ctc).toBeUndefined();
+    expect(screen.getByTestId("location")).toHaveTextContent("/candidate/offers/new/review");
   });
 
   it("offers safe structured entry when ADAPI cannot quote", async () => {

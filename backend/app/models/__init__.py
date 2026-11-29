@@ -10,6 +10,7 @@ from .entities import (
     Consent,
     ExternalCache,
     FraudCase,
+    FraudRegistryFinding,
     FraudReport,
     IdCounter,
     IssuanceRecord,

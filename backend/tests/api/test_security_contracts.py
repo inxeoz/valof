@@ -1,19 +1,27 @@
-from datetime import timedelta
+import json
+import time
+from collections import deque
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from pydantic import ValidationError
 
 from app.core.errors import DomainError
-from app.core.security import create_session_token, iso, utcnow
+from app.core.security import create_session_token, iso, parse_iso, utcnow
 from app.models import (
+    AuditLog,
     Company,
     CompanyMembership,
+    CompensationSharingGrant,
+    Consent,
     FraudCase,
     FraudReport,
     Offer,
     ReviewFlag,
     User,
+    VerificationCheck,
     VerificationEvidence,
+    VerificationRequest,
 )
 from app.schemas import (
     AdminUserCreate,
@@ -22,9 +30,23 @@ from app.schemas import (
     FraudReportCreate,
     MemberCreate,
     RegisterRequest,
+    VerificationRequestCreate,
 )
 from app.services import domain
 from app.services.review import fraud_decision, submit_appeal, submit_fraud_report
+from app.services.verification import (
+    create_candidate_contact_consent,
+    create_verification_request,
+)
+
+
+@pytest.fixture(autouse=True)
+def reset_rate_limiter():
+    from app.api.deps import rate_limiter
+
+    rate_limiter.requests.clear()
+    yield
+    rate_limiter.requests.clear()
 
 
 def authenticate(client, user):
@@ -209,3 +231,147 @@ def test_invalid_hr_email_returns_standard_validation_error(client, candidate):
     assert body["error"]["code"] == "VALIDATION_FAILED"
     assert body["error"]["details"]["errors"]
     assert all(isinstance(item, dict) for item in body["error"]["details"]["errors"])
+
+
+def test_company_contact_consent_is_bound_to_its_offer(client, db_session, candidate):
+    offer_a, _ = make_offer(db_session, candidate, "OT-2026-900101")
+    offer_b, _ = make_offer(db_session, candidate, "OT-2026-900102")
+    fields = ["company_legal_name", "candidate_full_name", "job_title", "issue_date"]
+    created = create_candidate_contact_consent(db_session, candidate, offer_a, fields, datetime.now(UTC) + timedelta(hours=1))
+    payload = VerificationRequestCreate(consent_id=created["consent_id"], requested_fields=fields, purpose="Confirm the offer", recipient_email="hr@example.com")
+
+    with pytest.raises(DomainError) as raised:
+        create_verification_request(db_session, candidate, offer_b, payload)
+
+    assert raised.value.code == "CONSENT_REQUIRED"
+    assert db_session.query(VerificationRequest).count() == 0
+
+    response = client.post(
+        f"/api/v1/offers/{offer_b.id}/verification-request",
+        headers=authenticate(client, candidate),
+        json=payload.model_dump(),
+    )
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "CONSENT_REQUIRED"
+    assert db_session.query(VerificationRequest).count() == 0
+
+
+def make_compensation_grant(db, candidate, hr, offer_id="OT-2026-900103"):
+    company = Company(legal_name="Acme", cin="U72900MP2020PTC123456", enrollment_status="ENROLLED")
+    db.add(company)
+    db.flush()
+    db.add(CompanyMembership(user_id=hr.id, company_id=company.id, role="ISSUER", is_active=True))
+    offer = Offer(
+        offer_trust_id=offer_id,
+        candidate_user_id=candidate.id,
+        company_id=company.id,
+        company_legal_name_submitted="Acme",
+        candidate_full_name_submitted=candidate.full_name,
+        job_title="Engineer",
+        currency="INR",
+        ctc_paise=120000000,
+        fixed_paise=100000000,
+        issue_date="2026-11-29",
+        submission_source="STRUCTURED",
+    )
+    db.add(offer)
+    db.flush()
+    fields = ["ctc_paise", "fixed_paise"]
+    consent = Consent(
+        consent_display_id="CR-2026-900103",
+        offer_id=offer.id,
+        candidate_user_id=candidate.id,
+        requester_user_id=hr.id,
+        purpose="COMPENSATION_SHARING",
+        requested_fields_json=json.dumps(fields),
+        approved_fields_json=json.dumps(fields),
+        state="APPROVED",
+        expires_at=iso(utcnow() + timedelta(days=30)),
+    )
+    db.add(consent)
+    db.flush()
+    grant = CompensationSharingGrant(
+        consent_id=consent.id,
+        offer_id=offer.id,
+        grantor_user_id=candidate.id,
+        grantee_user_id=hr.id,
+        company_id=company.id,
+        fields_json=json.dumps(fields),
+        purpose="COMPENSATION_SHARING",
+        issued_at=iso(utcnow() - timedelta(days=1)),
+        expires_at=iso(utcnow() + timedelta(days=30)),
+    )
+    db.add(grant)
+    db.commit()
+    return offer, consent, grant
+
+
+def test_detail_and_passport_each_audit_granted_compensation_once(client, db_session, candidate, hr):
+    from app.core.config import settings
+
+    offer, consent, grant = make_compensation_grant(db_session, candidate, hr)
+    headers = authenticate(client, hr)
+
+    detail = client.get(f"/api/v1/offers/{offer.id}", headers=headers)
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["compensation_visible"] is True
+    assert db_session.query(AuditLog).filter_by(action="COMPENSATION_DISCLOSED").count() == 1
+
+    passport = client.get(f"/api/v1/offers/{offer.id}/verification", headers=headers)
+    assert passport.status_code == 200, passport.text
+    assert passport.json()["compensation_visible"] is True
+    rows = db_session.query(AuditLog).filter_by(action="COMPENSATION_DISCLOSED").all()
+    assert len(rows) == 2
+    assert {row.subject_id for row in rows} == {offer.id}
+    assert {row.offer_id for row in rows} == {offer.id}
+    for row in rows:
+        metadata = json.loads(row.metadata_json)
+        assert metadata["fields"] == ["ctc_paise", "fixed_paise"]
+        assert metadata["grant_id"] == grant.id
+        assert metadata["consent_id"] == consent.id
+
+    maximum = iso(parse_iso(grant.issued_at) + timedelta(days=settings.compensation_grant_ttl_days))
+    assert grant.expires_at == maximum
+    assert detail.json()["compensation_basis"]["expires_at"] == maximum
+
+
+def test_logout_clears_cookies_on_returned_response(client, candidate):
+    headers = authenticate(client, candidate)
+    response = client.post("/api/v1/auth/logout", headers=headers)
+    assert response.status_code == 204
+    cookies = response.headers.get_list("set-cookie")
+    assert any(cookie.startswith("ot_session=") for cookie in cookies)
+    assert any(cookie.startswith("ot_csrf=") for cookie in cookies)
+    assert all("Max-Age=0" in cookie for cookie in cookies)
+
+
+def test_evidence_result_comes_from_linked_check(client, db_session, candidate):
+    offer, _ = make_offer(db_session, candidate, "OT-2026-900104")
+    check = VerificationCheck(offer_id=offer.id, check_code="GOVAPI", result="PASSED", explanation="Snapshot checked.")
+    db_session.add(check)
+    db_session.flush()
+    db_session.add(
+        VerificationEvidence(offer_id=offer.id, check_id=check.id, source_type="GOVAPI", source_ref="cin:X", field_name="CIN_MATCH", summary="Snapshot", limitation="Dated snapshot.")
+    )
+    db_session.add(
+        VerificationEvidence(offer_id=offer.id, source_type="DNS", source_ref="domain:example", field_name="DNS_MATCH", summary="DNS record", limitation="Supporting only.")
+    )
+    db_session.commit()
+
+    response = client.get(f"/api/v1/offers/{offer.id}/evidence", headers=authenticate(client, candidate))
+    assert response.status_code == 200, response.text
+    results = {item["field"]: item["result"] for item in response.json()["items"]}
+    assert results == {"CIN_MATCH": "PASSED", "DNS_MATCH": "NOT_CHECKED"}
+
+
+def test_rate_limiter_prunes_empty_buckets(monkeypatch):
+    from app.api import deps
+
+    now = time.monotonic()
+    monkeypatch.setattr(deps.time, "monotonic", lambda: now)
+    limiter = deps.RateLimiter()
+    stale = deque([now - 120])
+    limiter.requests["peer"] = stale
+    limiter.check("peer")
+    assert limiter.requests["peer"] is not stale
+    assert len(limiter.requests["peer"]) == 1

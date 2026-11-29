@@ -3,7 +3,6 @@ import { Link, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMachine } from "@xstate/react";
 import { api } from "../api/endpoints";
-import { apiRequest } from "../api/client";
 import { appealMachine } from "../machines/appeal.machine";
 import { useAuth } from "../auth/useAuth";
 import { Button, EmptyState, ErrorNotice, ErrorState, Field, Input, Loading, Notice, PageHead, StatusBadge, Textarea } from "../components/ui";
@@ -13,18 +12,19 @@ export function ReportsPage() {
   const { id } = useParams();
   const { user } = useAuth();
   const query = useQuery({ queryKey: ["reports", user?.id], queryFn: () => api.reports() });
-  return <><PageHead title="Reports and appeals" description="A fraud report records an allegation. Only a reviewer can change authenticity." />{id ? <AppealForm caseId={id} /> : <section className="panel"><h2>File a report</h2><ReportForm /></section>}<section className="panel"><h2>Your reports</h2>{query.isLoading ? <Loading /> : query.error ? <ErrorState error={query.error} retry={() => void query.refetch()} /> : query.data?.items.length ? <div className="table-wrap"><table><thead><tr><th>Report</th><th>Allegation</th><th>State</th><th>Filed</th></tr></thead><tbody>{query.data.items.map((item) => <tr key={item.report_id}><td>{item.report_id}<div className="row-meta">{item.offer_id ? <Link to={`/candidate/offers/${item.offer_id}`}>{item.offer_id}</Link> : item.subject_type}</div></td><td>{item.allegation}</td><td><StatusBadge value={item.state} /></td><td>{formatDate(item.created_at)}</td></tr>)}</tbody></table></div> : <EmptyState title="No reports filed">Use Report issue on an Offer Passport when something needs reviewer attention.</EmptyState>}</section></>;
+  return <><PageHead title="Reports and appeals" description="A fraud report records an allegation. Only a reviewer can change authenticity." />{id ? <AppealForm caseId={id} /> : <section className="panel"><h2>File a report</h2><ReportForm /></section>}<section className="panel"><h2>Your reports</h2>{query.isLoading ? <Loading /> : query.error ? <ErrorState error={query.error} retry={() => void query.refetch()} /> : query.data?.items.length ? <div className="table-wrap"><table><thead><tr><th>Report</th><th>Subject</th><th>State</th><th>Filed</th></tr></thead><tbody>{query.data.items.map((item) => <tr key={item.report_id}><td>{item.report_id}<div className="row-meta">{item.offer_id ? <Link to={`/candidate/offers/${item.offer_id}`}>Offer {item.offer_id}</Link> : "No offer linked"}</div></td><td>{item.subject_type}{item.subject_id ? <div className="row-meta">{item.subject_id}</div> : null}</td><td><StatusBadge value={item.state} /></td><td>{formatDate(item.created_at)}</td></tr>)}</tbody></table></div> : <EmptyState title="No reports filed">Use Report issue on an Offer Passport when something needs reviewer attention.</EmptyState>}</section></>;
 }
 
 function ReportForm() {
+  const { user } = useAuth();
   const [allegation, setAllegation] = useState("");
   const queryClient = useQueryClient();
-  const mutation = useMutation({ mutationFn: () => apiRequestReport(allegation), onSuccess: () => { setAllegation(""); void queryClient.invalidateQueries({ queryKey: ["reports"] }); } });
-  return <form onSubmit={(e) => { e.preventDefault(); mutation.mutate(); }}><Field label="Allegation" required full hint="State what you believe is wrong. Do not include passwords or identity documents."><Textarea required minLength={20} value={allegation} onChange={(e) => setAllegation(e.target.value)} /></Field>{mutation.error ? <ErrorNotice error={mutation.error} fallback="The report could not be filed." /> : null}{mutation.isSuccess && <Notice tone="success">Report recorded.</Notice>}<Button type="submit" variant="primary" disabled={allegation.trim().length < 20 || mutation.isPending}>Submit report</Button></form>;
-}
-
-async function apiRequestReport(allegation: string) {
-  return apiRequest("/fraud-reports", { method: "POST", body: { offer_id: null, subject_type: "COMPANY", subject_id: null, allegation, evidence_ids: [] } });
+  const mutation = useMutation({ mutationFn: () => {
+    if (!user) throw new Error("A signed-in account is required.");
+    return api.submitReport({ subject_type: user.role === "HR" ? "HR_USER" : "CANDIDATE", subject_id: user.id, allegation: `Self-report by the account holder. ${allegation.trim()}` });
+  }, onSuccess: () => { setAllegation(""); void queryClient.invalidateQueries({ queryKey: ["reports"] }); } });
+  if (!user) return <Notice>Sign in to file a report.</Notice>;
+  return <form onSubmit={(e) => { e.preventDefault(); mutation.mutate(); }}><Notice>This form files a self-report about your own account. To report an offer, use Report issue on its Verification Passport.</Notice><Field label="Allegation" required full hint="State what you believe is wrong. Do not include passwords or identity documents."><Textarea required minLength={20} value={allegation} onChange={(e) => setAllegation(e.target.value)} /></Field>{mutation.error ? <ErrorNotice error={mutation.error} fallback="The report could not be filed." /> : null}{mutation.isSuccess && <Notice tone="success">Report recorded.</Notice>}<Button type="submit" variant="primary" disabled={allegation.trim().length < 20 || mutation.isPending}>Submit report</Button></form>;
 }
 
 function AppealForm({ caseId }: { caseId: string }) {

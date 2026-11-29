@@ -306,13 +306,17 @@ class CompensationSharingGrant(IdMixin, Base):
 
 class ReviewFlag(IdMixin, Base):
     __tablename__ = "review_flags"
-    __table_args__ = (Index("ix_review_flags_offer_state", "offer_id", "state"),)
+    __table_args__ = (
+        Index("ix_review_flags_offer_state", "offer_id", "state"),
+        Index("ix_review_flags_assignee_state", "assignee_user_id", "state"),
+    )
     offer_id: Mapped[str] = mapped_column(ForeignKey("offers.id", ondelete="CASCADE"))
     reason_code: Mapped[str] = mapped_column(Text)
     detail: Mapped[str] = mapped_column(Text)
     source_evidence_id: Mapped[str | None] = mapped_column(ForeignKey("verification_evidence.id", ondelete="SET NULL"))
     state: Mapped[str] = mapped_column(Text, default="OPEN")
     created_by: Mapped[str | None] = mapped_column(ForeignKey("users.id"))
+    assignee_user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[str] = mapped_column(Text, default=now_text)
     cleared_at: Mapped[str | None] = mapped_column(Text)
 
@@ -345,6 +349,20 @@ class FraudCase(IdMixin, TimestampMixin, Base):
     decided_by_user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id"))
     decided_at: Mapped[str | None] = mapped_column(Text)
     notified_at: Mapped[str | None] = mapped_column(Text)
+
+
+class FraudRegistryFinding(IdMixin, Base):
+    __tablename__ = "fraud_registry_findings"
+    __table_args__ = (Index("ix_registry_findings_case_active", "case_id", "active"),)
+    case_id: Mapped[str] = mapped_column(ForeignKey("fraud_cases.id", ondelete="CASCADE"))
+    subject_type: Mapped[str] = mapped_column(Text)
+    subject_id: Mapped[str] = mapped_column(Text)
+    finding: Mapped[str] = mapped_column(Text)
+    evidence_references: Mapped[str] = mapped_column(Text)
+    reviewer_user_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    reason: Mapped[str] = mapped_column(Text)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[str] = mapped_column(Text, default=now_text)
 
 
 class Appeal(IdMixin, Base):

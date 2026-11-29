@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, field_validator
@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import candidate_required, csrf_required, get_db
 from app.core.audit import audit, dump, next_display_id
+from app.core.config import settings
 from app.core.errors import DomainError
 from app.core.security import iso, parse_iso, utcnow
 from app.models import Consent, User
@@ -36,6 +37,8 @@ def create_document_analysis_consent(
     expires_at = iso(payload.expires_at)
     if parse_iso(expires_at) <= utcnow():
         raise DomainError(400, "VALIDATION_FAILED", "Consent expiry must be in the future.")
+    maximum = utcnow() + timedelta(minutes=settings.document_analysis_consent_ttl_minutes)
+    expires_at = iso(min(parse_iso(expires_at), maximum))
     consent = Consent(
         consent_display_id=next_display_id(db, "CONSENT", "CR"),
         offer_id=None,

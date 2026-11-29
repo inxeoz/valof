@@ -3,10 +3,12 @@ import time
 from collections import defaultdict, deque
 from datetime import UTC, datetime, timedelta
 
+from pydantic import ValidationError
 from sqlalchemy import select
 
-from app.core.audit import audit, dump, load, next_display_id
-from app.core.errors import DomainError
+from app.core.audit import audit, dump, load, next_display_id, parse_extraction_raw_ref
+from app.core.config import settings
+from app.core.errors import DomainError, sanitize_validation_errors
 from app.core.security import create_session_token, iso, parse_iso, utcnow
 from app.integrations.supabase_auth import SupabaseUnavailable, supabase_auth
 from app.models import (
@@ -24,12 +26,15 @@ from app.models import (
     ProcessingJob,
     SessionRevocation,
     User,
+    VerificationEvidence,
 )
 from app.rules.decision import (
     MONEY_FIELDS,
     decide,
     offer_payload,
 )
+from app.schemas import StructuredOfferRequest
+from app.services.duplicates import find_related_offers, flag_duplicate_offer
 from app.services.ingestion import resolve_consent
 from app.services.notifications import on_consent_event, on_lifecycle_changed, on_offer_submitted
 
@@ -250,7 +255,35 @@ def _company_for_offer(db, payload):
     return company
 
 
+def record_extraction_provenance(db, offer, document, extracted_fields):
+    if not extracted_fields:
+        return
+    source = "OPENCODE" if any(field.model_name for field in extracted_fields) else "ADAPI" if any(field.extraction_method == "ADAPI" for field in extracted_fields) else "STRUCTURED"
+    model_name = next((field.model_name for field in extracted_fields if field.model_name), None)
+    prompt_version = next((field.mapping_version for field in extracted_fields if field.mapping_version), None)
+    raw_ref = next((parse_extraction_raw_ref(field.source_text) for field in extracted_fields if parse_extraction_raw_ref(field.source_text)), None)
+    if not (model_name or prompt_version or raw_ref):
+        return
+    ref = f"document:{document.id}"
+    observed = {"document_id": document.id, "model_name": model_name, "prompt_version": prompt_version, "raw_ref": raw_ref}
+    row = db.query(VerificationEvidence).filter_by(offer_id=offer.id, source_type=source, source_ref=ref, field_name="EXTRACTED_FIELDS").first()
+    if row:
+        row.observed_value = dump(observed)
+        row.model_name = model_name
+        row.prompt_version = prompt_version
+        row.raw_ref = raw_ref
+        row.retrieved_at = iso()
+    else:
+        db.add(VerificationEvidence(
+            offer_id=offer.id, check_id=None, source_type=source, source_ref=ref,
+            field_name="EXTRACTED_FIELDS", summary="Document fields were mapped with recorded provenance.",
+            observed_value=dump(observed), limitation="Extraction and mapping are Evidence only; they never decide verification.",
+            retrieved_at=iso(), model_name=model_name, prompt_version=prompt_version, raw_ref=raw_ref,
+        ))
+
+
 def create_offer(db, actor, payload, request_id=None):
+    document = None
     if payload.document_id:
         document = db.get(OfferDocument, payload.document_id)
         if not document:
@@ -262,44 +295,31 @@ def create_offer(db, actor, payload, request_id=None):
             raise DomainError(403, "CONSENT_REQUIRED", "Active document-analysis Consent is required.")
     company = _company_for_offer(db, payload)
     candidate_name = payload.candidate_full_name or actor.full_name
-    existing = db.scalar(select(Offer).where(Offer.candidate_user_id == actor.id, Offer.job_title == payload.job_title, Offer.company_legal_name_submitted == payload.company_legal_name).order_by(Offer.created_at.desc()))
-    data = payload.model_dump(mode="json")
-    data.pop("analysis_consent_id", None)
-    data.pop("document_id", None)
-    if existing and db.query(IssuanceRecord).filter_by(offer_id=existing.id, revoked_at=None).first():
-        offer = existing
-        for field in ("company_legal_name_submitted", "candidate_full_name_submitted", "job_title", "department", "employment_type", "work_mode", "currency", "ctc_paise", "fixed_paise", "variable_paise", "joining_bonus_paise", "other_components_paise", "issue_date", "acceptance_deadline", "joining_date", "cin", "website", "gstin", "hr_email"):
-            value = data.get(field)
-            if field == "company_legal_name_submitted":
-                value = data.get("company_legal_name")
-            elif field == "candidate_full_name_submitted":
-                value = candidate_name
-            if value is not None:
-                setattr(offer, field, str(value) if field in {"issue_date", "acceptance_deadline", "joining_date"} else value)
-        offer.updated_at = iso()
-        db.add(OfferVersion(offer_id=offer.id, version_no=db.query(OfferVersion).filter_by(offer_id=offer.id).count() + 1, source="STRUCTURED", payload_json=dump(data), created_by_user_id=actor.id))
-    else:
-        offer = Offer(
-            offer_trust_id=next_display_id(db, "OFFER", "OT"), candidate_user_id=actor.id,
-            company_id=company.id if company else None, company_legal_name_submitted=payload.company_legal_name,
-            candidate_full_name_submitted=candidate_name, job_title=payload.job_title, cin=payload.cin,
-            website=payload.website, gstin=payload.gstin, hr_email=payload.hr_email,
-            department=payload.department, employment_type=payload.employment_type, work_mode=payload.work_mode,
-            currency=payload.currency, ctc_paise=payload.ctc_paise, fixed_paise=payload.fixed_paise,
-            variable_paise=payload.variable_paise, joining_bonus_paise=payload.joining_bonus_paise,
-            other_components_paise=payload.other_components_paise, issue_date=str(payload.issue_date),
-            acceptance_deadline=str(payload.acceptance_deadline) if payload.acceptance_deadline else None,
-            joining_date=str(payload.joining_date) if payload.joining_date else None,
-            submission_source="STRUCTURED", processing_status="QUEUED",
-        )
-        db.add(offer)
-        db.flush()
-        db.add(OfferVersion(offer_id=offer.id, version_no=1, source="STRUCTURED", payload_json=dump(offer_payload(offer)), created_by_user_id=actor.id))
-    if payload.document_id:
+    related = find_related_offers(db, payload, document)
+    offer = Offer(
+        offer_trust_id=next_display_id(db, "OFFER", "OT"), candidate_user_id=actor.id,
+        company_id=company.id if company else None, company_legal_name_submitted=payload.company_legal_name,
+        candidate_full_name_submitted=candidate_name, job_title=payload.job_title, cin=payload.cin,
+        website=payload.website, gstin=payload.gstin, hr_email=payload.hr_email,
+        department=payload.department, employment_type=payload.employment_type, work_mode=payload.work_mode,
+        currency=payload.currency, ctc_paise=payload.ctc_paise, fixed_paise=payload.fixed_paise,
+        variable_paise=payload.variable_paise, joining_bonus_paise=payload.joining_bonus_paise,
+        other_components_paise=payload.other_components_paise, issue_date=str(payload.issue_date),
+        acceptance_deadline=str(payload.acceptance_deadline) if payload.acceptance_deadline else None,
+        joining_date=str(payload.joining_date) if payload.joining_date else None,
+        submission_source="STRUCTURED", processing_status="QUEUED",
+    )
+    db.add(offer)
+    db.flush()
+    db.add(OfferVersion(offer_id=offer.id, version_no=1, source="STRUCTURED", payload_json=dump(offer_payload(offer)), created_by_user_id=actor.id))
+    flag_duplicate_offer(db, offer, related, actor, request_id)
+    if document:
         document.offer_id = offer.id
         document.ingestion_state = "COMPLETED"
-        for field in db.query(OfferExtractedField).filter_by(document_id=document.id).all():
+        extracted_fields = db.query(OfferExtractedField).filter_by(document_id=document.id).all()
+        for field in extracted_fields:
             field.offer_id = offer.id
+        record_extraction_provenance(db, offer, document, extracted_fields)
     decide(db, offer, actor, request_id)
     job = ProcessingJob(offer_id=offer.id, job_type="COLLECT_EVIDENCE", state="QUEUED", payload_json=dump({"request_id": request_id}))
     db.add(job)
@@ -337,9 +357,38 @@ def issue_offer(db, actor, company_id, payload, request_id=None):
     issuance = IssuanceRecord(offer_id=offer.id, company_id=company.id, issuer_user_id=actor.id, version_no=1, fields_json=dump(fields))
     db.add(issuance)
     db.add(OfferVersion(offer_id=offer.id, version_no=1, source="ISSUANCE", payload_json=dump(fields), created_by_user_id=actor.id))
+    decide(db, offer, actor, request_id)
     audit(db, actor=actor, actor_type="HR", action="OFFER_ISSUED", subject_type="OFFER", subject_id=offer.id, offer_id=offer.id, request_id=request_id)
     _commit(db)
     return offer, issuance
+
+
+ISSUANCE_COLUMN_ALIASES = {
+    "company_legal_name": "company_legal_name_submitted",
+    "candidate_full_name": "candidate_full_name_submitted",
+}
+ISSUANCE_COLUMN_TO_FIELD = {value: key for key, value in ISSUANCE_COLUMN_ALIASES.items()}
+ISSUANCE_FORBIDDEN = {
+    "id", "company_id", "candidate_user_id", "offer_trust_id", "created_at", "updated_at",
+    "submission_source", "authenticity_status", "lifecycle_status", "processing_status", "completed_at",
+}
+
+
+def _validated_issuance_fields(fields):
+    values = {
+        "company_legal_name": fields.get("company_legal_name", ""),
+        "candidate_full_name": fields.get("candidate_full_name", ""),
+        "job_title": fields.get("job_title", ""),
+        "issue_date": fields.get("issue_date"),
+        "currency": fields.get("currency", "INR"),
+    }
+    for field in ("cin", "website", "gstin", "hr_email", "department", "employment_type", "work_mode", "acceptance_deadline", "joining_date", *MONEY_FIELDS):
+        if field in fields:
+            values[field] = fields[field]
+    try:
+        return StructuredOfferRequest.model_validate(values).model_dump(mode="json")
+    except ValidationError as error:
+        raise DomainError(400, "VALIDATION_FAILED", "Issuance fields contain invalid values.", {"errors": sanitize_validation_errors(error.errors())}) from error
 
 
 def issuance_version(db, actor, company_id, offer_id, payload, request_id=None):
@@ -349,23 +398,35 @@ def issuance_version(db, actor, company_id, offer_id, payload, request_id=None):
     membership = next((item for item in actor.memberships if item.company_id == company_id and item.is_active and item.role in {"COMPANY_ADMIN", "ISSUER"}), None)
     if not membership:
         raise DomainError(403, "AUTH_FORBIDDEN", "Issuer access is required.")
-    allowed = set(offer_payload(offer)) - {"offer_trust_id"}
-    if not set(payload.fields).issubset(allowed):
-        raise DomainError(400, "VALIDATION_FAILED", "Issuance fields contain unsupported names.")
+    columns = set(Offer.__table__.columns.keys())
+    updates = {}
+    for key, value in payload.fields.items():
+        column = ISSUANCE_COLUMN_ALIASES.get(key, key)
+        if key in ISSUANCE_FORBIDDEN or column in ISSUANCE_FORBIDDEN or column not in columns:
+            raise DomainError(400, "VALIDATION_FAILED", "Issuance fields contain unsupported names.")
+        updates[column] = value
     latest = db.query(IssuanceRecord).filter_by(offer_id=offer.id).order_by(IssuanceRecord.version_no.desc()).first()
     if not latest:
         raise DomainError(404, "NOT_FOUND", "No issuance record is available for this Offer. Issue the Offer before creating a version.")
     fields = json.loads(latest.fields_json)
-    fields.update(payload.fields)
-    for field, value in fields.items():
-        if hasattr(offer, field):
-            setattr(offer, field, value)
+    for key, value in updates.items():
+        fields[ISSUANCE_COLUMN_TO_FIELD.get(key, key)] = value
+    validated = _validated_issuance_fields(fields)
+    for key in updates:
+        canonical = ISSUANCE_COLUMN_TO_FIELD.get(key, key)
+        if canonical in validated:
+            updates[key] = validated[canonical]
+            fields[canonical] = validated[canonical]
+    before = {column: getattr(offer, column) for column in updates}
+    for column, value in updates.items():
+        setattr(offer, column, value)
+    after = {column: getattr(offer, column) for column in updates}
     offer.updated_at = iso()
     row = IssuanceRecord(offer_id=offer.id, company_id=company_id, issuer_user_id=actor.id, version_no=latest.version_no + 1, fields_json=dump(fields))
     db.add(row)
     db.add(OfferVersion(offer_id=offer.id, version_no=db.query(OfferVersion).filter_by(offer_id=offer.id).count() + 1, source="ISSUANCE", payload_json=dump(fields), reason=payload.reason, created_by_user_id=actor.id))
     decide(db, offer, actor, request_id)
-    audit(db, actor=actor, actor_type="HR", action="ISSUANCE_VERSION_CREATED", subject_type="OFFER", subject_id=offer.id, offer_id=offer.id, reason=payload.reason, request_id=request_id)
+    audit(db, actor=actor, actor_type="HR", action="ISSUANCE_VERSION_CREATED", subject_type="OFFER", subject_id=offer.id, offer_id=offer.id, reason=payload.reason, metadata={"before": before, "after": after, "changed_fields": sorted(field for field in before if before[field] != after[field])}, request_id=request_id)
     _commit(db)
     return row
 
@@ -401,7 +462,9 @@ def create_consent(db, actor, payload, request_id=None):
         raise DomainError(400, "VALIDATION_FAILED", "Consent expiry must be in the future.")
     if payload.purpose != "COMPENSATION_SHARING" or not set(payload.requested_fields).issubset(set(MONEY_FIELDS) | {"company_legal_name"}):
         raise DomainError(400, "VALIDATION_FAILED", "Invalid Consent purpose or requested fields.")
-    consent = Consent(consent_display_id=next_display_id(db, "CONSENT", "CR"), offer_id=offer.id, candidate_user_id=offer.candidate_user_id, requester_user_id=actor.id, purpose=payload.purpose, requested_fields_json=dump(payload.requested_fields), expires_at=payload.expires_at.isoformat().replace("+00:00", "Z"))
+    maximum = utcnow() + timedelta(days=settings.compensation_grant_ttl_days)
+    expires_at = min(payload.expires_at, maximum)
+    consent = Consent(consent_display_id=next_display_id(db, "CONSENT", "CR"), offer_id=offer.id, candidate_user_id=offer.candidate_user_id, requester_user_id=actor.id, purpose=payload.purpose, requested_fields_json=dump(payload.requested_fields), expires_at=iso(expires_at))
     db.add(consent)
     db.flush()
     audit(db, actor=actor, actor_type="HR", action="CONSENT_REQUESTED", subject_type="CONSENT", subject_id=consent.id, offer_id=offer.id, request_id=request_id)

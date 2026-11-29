@@ -33,7 +33,8 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("id"),
     )
     op.create_index("ix_notifications_user_created", "notifications", ["user_id", "created_at"], unique=False)
-    op.create_unique_constraint("uq_notifications_user_event_key", "notifications", ["user_id", "event_key"])
+    with op.batch_alter_table("notifications", schema=None) as batch_op:
+        batch_op.create_unique_constraint("uq_notifications_user_event_key", ["user_id", "event_key"])
     with op.batch_alter_table("consents", schema=None) as batch_op:
         batch_op.alter_column("offer_id", existing_type=sa.String(length=36), nullable=True)
 
@@ -41,6 +42,7 @@ def upgrade() -> None:
 def downgrade() -> None:
     with op.batch_alter_table("consents", schema=None) as batch_op:
         batch_op.alter_column("offer_id", existing_type=sa.String(length=36), nullable=False)
-    op.drop_constraint("uq_notifications_user_event_key", "notifications", type_="unique")
+    with op.batch_alter_table("notifications", schema=None) as batch_op:
+        batch_op.drop_constraint("uq_notifications_user_event_key", type_="unique")
     op.drop_index("ix_notifications_user_created", table_name="notifications")
     op.drop_table("notifications")

@@ -58,8 +58,16 @@ def test_issued_offer_matches_candidate_submission(client, db_session, candidate
         },
     )
     assert submitted.status_code == 202, submitted.text
-    assert submitted.json()["offer_id"] == issued.json()["offer_id"]
-    assert submitted.json()["authenticity_status"] == "VERIFIED"
+    from app.models import Offer, ReviewFlag
+
+    db_session.expire_all()
+    issued_offer = db_session.get(Offer, issued.json()["offer_id"])
+    assert submitted.json()["offer_id"] != issued.json()["offer_id"]
+    assert issued_offer.authenticity_status == "VERIFIED"
+    assert issued_offer.company_legal_name_submitted == company.legal_name
+    duplicate = db_session.query(ReviewFlag).filter_by(offer_id=submitted.json()["offer_id"], reason_code="DUPLICATE_OFFER").one()
+    assert issued_offer.offer_trust_id in duplicate.detail
+    assert submitted.json()["authenticity_status"] != "VERIFIED"
 
     detail = client.get(f"/api/v1/offers/{submitted.json()['offer_id']}")
     assert detail.status_code == 200

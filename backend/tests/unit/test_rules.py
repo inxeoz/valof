@@ -157,3 +157,80 @@ def test_no_authority_keeps_current_status(db_session):
     db_session.commit()
     status, reason, _ = decide(db_session, offer)
     assert (status, reason) == ("UNVERIFIABLE", "NO_AUTHORITY_EVIDENCE")
+
+
+def _issuer_with_membership(db_session, company):
+    from app.models import CompanyMembership
+
+    issuer = User(email="issuer@example.com", supabase_auth_user_id="issuer", full_name="Issuer", role="HR")
+    db_session.add(issuer)
+    db_session.flush()
+    db_session.add(CompanyMembership(user_id=issuer.id, company_id=company.id, role="ISSUER", is_active=True))
+    db_session.flush()
+    return issuer
+
+
+def test_issuance_revision_translates_aliases_validates_and_audits_diff(db_session):
+    import json
+
+    from app.core.audit import load
+    from app.models import AuditLog, IssuanceRecord, Offer
+    from app.schemas import IssuanceVersionRequest
+    from app.services.domain import issuance_version
+
+    offer, company, _candidate = make_offer(db_session)
+    issuer = _issuer_with_membership(db_session, company)
+    db_session.add(IssuanceRecord(offer_id=offer.id, company_id=company.id, issuer_user_id=issuer.id, version_no=1, fields_json=json.dumps(offer_payload(offer))))
+    db_session.commit()
+    revision = issuance_version(db_session, issuer, company.id, offer.id, IssuanceVersionRequest(
+        fields={
+            "company_legal_name": "Acme Technologies LLP",
+            "candidate_full_name": "Asha R",
+            "ctc_paise": "1300000.00",
+            "acceptance_deadline": "2026-12-20",
+            "work_mode": "HYBRID",
+        },
+        reason="Corrected issued terms",
+    ))
+    db_session.expire_all()
+    updated = db_session.get(Offer, offer.id)
+    assert updated.company_legal_name_submitted == "Acme Technologies LLP"
+    assert updated.candidate_full_name_submitted == "Asha R"
+    assert updated.ctc_paise == 130000000
+    assert updated.work_mode == "HYBRID"
+    official = json.loads(db_session.get(IssuanceRecord, revision.id).fields_json)
+    assert official["company_legal_name"] == "Acme Technologies LLP"
+    assert official["candidate_full_name"] == "Asha R"
+    assert updated.authenticity_status == "VERIFIED"
+    row = db_session.query(AuditLog).filter_by(action="ISSUANCE_VERSION_CREATED").one()
+    diff = load(row.metadata_json)
+    assert diff["before"]["company_legal_name_submitted"] == "Acme"
+    assert diff["after"]["company_legal_name_submitted"] == "Acme Technologies LLP"
+    assert "ctc_paise" in diff["changed_fields"]
+
+
+def test_issuance_revision_rejects_company_id_and_invalid_values(db_session):
+    import json
+
+    from app.core.errors import DomainError
+    from app.models import IssuanceRecord, Offer
+    from app.schemas import IssuanceVersionRequest
+    from app.services.domain import issuance_version
+
+    offer, company, _candidate = make_offer(db_session)
+    issuer = _issuer_with_membership(db_session, company)
+    db_session.add(IssuanceRecord(offer_id=offer.id, company_id=company.id, issuer_user_id=issuer.id, version_no=1, fields_json=json.dumps(offer_payload(offer))))
+    db_session.commit()
+    for fields in (
+        {"company_id": "another-company"},
+        {"authenticity_status": "VERIFIED"},
+        {"ctc_paise": "1.234"},
+        {"issue_date": "29-11-2026"},
+        {"work_mode": "ONSITE"},
+    ):
+        with pytest.raises(DomainError) as raised:
+            issuance_version(db_session, issuer, company.id, offer.id, IssuanceVersionRequest(fields=fields, reason="Invalid revision"))
+        assert raised.value.status == 400
+        assert raised.value.code == "VALIDATION_FAILED"
+    db_session.expire_all()
+    assert db_session.get(Offer, offer.id).company_id == company.id

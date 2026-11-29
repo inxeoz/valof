@@ -12,14 +12,28 @@ from app.models import SessionRevocation, User
 
 
 class RateLimiter:
+    """In-process limiter keyed by the socket peer address.
+
+    Callers pass ``request.client.host`` only. An untrusted X-Forwarded-For
+    header is never used to select a bucket, so a client cannot rotate keys
+    by spoofing proxy headers. Keys with no recent requests are pruned.
+    """
+
     def __init__(self):
         self.requests = defaultdict(deque)
 
     def check(self, key: str):
         now = time.monotonic()
-        queue = self.requests[key]
-        while queue and queue[0] <= now - 60:
-            queue.popleft()
+        queue = self.requests.get(key)
+        if queue is not None:
+            while queue and queue[0] <= now - 60:
+                queue.popleft()
+            if not queue:
+                del self.requests[key]
+                queue = None
+        if queue is None:
+            queue = deque()
+            self.requests[key] = queue
         if len(queue) >= settings.rate_limit_per_minute:
             raise DomainError(429, "RATE_LIMITED", "Too many requests. Try again later.")
         queue.append(now)

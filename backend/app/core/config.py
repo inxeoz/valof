@@ -14,6 +14,8 @@ def normalize_database_url(value: str | None) -> str | None:
     parts = urlsplit(value)
     query = [(key, item) for key, item in parse_qsl(parts.query) if key != "pgbouncer"]
     normalized = urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
+    if parts.scheme == "sqlite" and not parts.netloc and normalized.startswith("sqlite:/") and not normalized.startswith("sqlite://"):
+        normalized = "sqlite://" + normalized[len("sqlite:"):]
     if normalized.startswith("postgresql://"):
         normalized = normalized.replace("postgresql://", "postgresql+psycopg://", 1)
     return normalized
@@ -57,7 +59,9 @@ class Settings(BaseSettings):
     verification_request_ttl_hours: int = 72
     verification_request_ttl_seconds: int | None = None
     compensation_grant_ttl_days: int = 2
+    document_analysis_consent_ttl_minutes: int = 60
     upload_max_bytes: int = 10 * 1024 * 1024
+    upload_pdf_max_pages: int = 100
     http_connect_timeout_seconds: float = 3.0
     http_read_timeout_seconds: float = 8.0
     opencode_primary_model: str = "beam-free"

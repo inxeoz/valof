@@ -52,7 +52,8 @@ def sign_out(request: Request, response: Response, user: User = Depends(current_
     logout(db, user, request.state.session_claims, request.state.request_id)
     response.delete_cookie(SESSION_COOKIE, path="/")
     response.delete_cookie(CSRF_COOKIE, path="/")
-    return Response(status_code=204)
+    response.status_code = 204
+    return response
 
 
 @router.get("/me")

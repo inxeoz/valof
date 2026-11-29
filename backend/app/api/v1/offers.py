@@ -1,4 +1,8 @@
 
+import asyncio
+import unicodedata
+from urllib.parse import quote as url_quote
+
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy import or_, select
@@ -12,10 +16,16 @@ from app.models import (
     OfferDocument,
     ProcessingJob,
     User,
+    VerificationCheck,
     VerificationEvidence,
     VerificationRequest,
 )
-from app.rules.serializers import offer_detail, offer_list_item, passport
+from app.rules.serializers import (
+    audit_compensation_disclosure,
+    offer_detail,
+    offer_list_item,
+    passport,
+)
 from app.schemas import (
     CompanyContactConsentCreate,
     IssuanceVersionRequest,
@@ -45,6 +55,13 @@ def page(query, limit, offset):
     return query.order_by(query.column_descriptions[0]["entity"].created_at.desc()).offset(offset).limit(limit).all(), total, limit
 
 
+def content_disposition(filename: str) -> str:
+    safe = "".join(character for character in (filename or "document") if unicodedata.category(character) != "Cc")
+    safe = safe.replace("\\", "_").replace("/", "_").replace('"', "'")
+    ascii_fallback = safe.encode("ascii", "ignore").decode("ascii") or "document"
+    return f"attachment; filename=\"{ascii_fallback}\"; filename*=UTF-8''{url_quote(safe, safe='')}"
+
+
 @router.post("/offers/structured", status_code=202, dependencies=[Depends(csrf_required)])
 def structured(payload: StructuredOfferRequest, request: Request, background: BackgroundTasks, user: User = Depends(candidate_required), db: Session = Depends(get_db)):
     offer, job = create_offer(db, user, payload, request.state.request_id)
@@ -59,7 +76,7 @@ def quote(payload: QuoteRequest, user: User = Depends(candidate_required), db: S
 
 @router.post("/offers/ingest", status_code=202, dependencies=[Depends(csrf_required)])
 async def ingest(request: Request, background: BackgroundTasks, analysis_consent_id: str = Form(...), quote_id: str = Form(...), structured_json: str | None = Form(None), file: object = File(...), user: User = Depends(candidate_required), db: Session = Depends(get_db)):
-    document, job = upload_document(db, user, file, analysis_consent_id, quote_id, structured_json, request.state.request_id)
+    document, job = await asyncio.to_thread(upload_document, db, user, file, analysis_consent_id, quote_id, structured_json, request.state.request_id)
     background.add_task(run_job, job.id)
     return {"document_id": document.id, "quote_id": quote_id, "quote_credits": document.quote_credits, "offer_id": document.offer_id, "job_id": job.id, "processing_status": job.state}
 
@@ -84,16 +101,17 @@ def offers(authenticity_status: str | None = None, lifecycle_status: str | None 
 def offer(offer_id: str, request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)):
     row = offer_visible(db, user, offer_id)
     result = offer_detail(db, row, user)
-    if user.role == "HR" and result["compensation_visible"]:
-        audit(db, actor=user, actor_type="HR", action="COMPENSATION_DISCLOSED", subject_type="OFFER", subject_id=row.id, offer_id=row.id, metadata={"fields": result["visible_fields"], "consent_id": result["compensation_basis"]["consent_id"]}, request_id=request.state.request_id)
-        db.commit()
+    audit_compensation_disclosure(db, user, row, result, request.state.request_id)
     return result
 
 
 @router.get("/offers/{offer_id}/verification")
-def verification(offer_id: str, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def verification(offer_id: str, request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)):
     row = offer_visible(db, user, offer_id)
-    return passport(db, row, user)
+    result = passport(db, row, user)
+    detail = {"compensation_visible": result["compensation_visible"], "visible_fields": result["visible_fields"]}
+    audit_compensation_disclosure(db, user, row, detail, request.state.request_id)
+    return result
 
 
 @router.get("/offers/{offer_id}/evidence")
@@ -102,7 +120,10 @@ def evidence(offer_id: str, limit: int = 20, offset: int = 0, user: User = Depen
     query = db.query(VerificationEvidence).filter(VerificationEvidence.offer_id == row.id)
     total = query.count()
     rows = query.order_by(VerificationEvidence.retrieved_at.desc()).offset(offset).limit(max(1, min(limit, 100))).all()
-    items = [{"id": item.id, "field": item.field_name, "source_type": item.source_type, "source_ref": item.source_ref, "retrieved_at": item.retrieved_at, "snapshot_at": item.snapshot_at, "result": "NOT_CHECKED", "summary": item.summary, "limitation": item.limitation, "model_name": item.model_name} for item in rows]
+    items = []
+    for item in rows:
+        check = db.get(VerificationCheck, item.check_id) if item.check_id else None
+        items.append({"id": item.id, "field": item.field_name, "source_type": item.source_type, "source_ref": item.source_ref, "retrieved_at": item.retrieved_at, "snapshot_at": item.snapshot_at, "result": check.result if check else "NOT_CHECKED", "summary": item.summary, "limitation": item.limitation, "model_name": item.model_name})
     return {"items": items, "total": total, "limit": max(1, min(limit, 100)), "offset": offset}
 
 
@@ -119,7 +140,7 @@ def download(offer_id: str, document_id: str, request: Request, user: User = Dep
     content = document_store.read_bytes(document.storage_key)
     audit(db, actor=user, actor_type=user.role, action="COMPENSATION_DISCLOSED" if user.role == "HR" else "DOCUMENT_UPLOADED", subject_type="DOCUMENT", subject_id=document.id, offer_id=offer.id, request_id=request.state.request_id)
     db.commit()
-    return StreamingResponse(iter([content]), media_type=document.mime_type, headers={"Cache-Control": "no-store", "Content-Disposition": f'attachment; filename="{document.original_filename}"'})
+    return StreamingResponse(iter([content]), media_type=document.mime_type, headers={"Cache-Control": "no-store", "Content-Disposition": content_disposition(document.original_filename)})
 
 
 @router.post("/offers/{offer_id}/lifecycle", dependencies=[Depends(csrf_required)])

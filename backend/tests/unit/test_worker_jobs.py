@@ -20,6 +20,7 @@ from app.models import (
     OfferDocument,
     OfferExtractedField,
     ProcessingJob,
+    ReviewFlag,
     User,
     VerificationEvidence,
     VerificationRequest,
@@ -82,6 +83,24 @@ def test_govapi_evidence_is_written_once_on_repeated_collection(worker_db, monke
     rows = worker_db.query(VerificationEvidence).filter_by(source_type="GOVAPI").all()
     assert len(rows) == 1
     assert rows[0].field_name == "CIN_MATCH"
+
+
+def test_domain_evidence_uses_hr_email_domain_without_website(worker_db, monkeypatch):
+    def available(source):
+        return lambda _domain: IntegrationResult(source, "OK", {}, datetime.now(UTC), limitation="Supporting only.")
+
+    monkeypatch.setattr(runner.public_sources, "dns", available("DNS"))
+    monkeypatch.setattr(runner.public_sources, "rdap", available("RDAP"))
+    monkeypatch.setattr(runner.public_sources, "certificate_history", available("CRT_SH"))
+    candidate = candidate_user(worker_db)
+    payload = candidate_payload(cin=None, website=None, hr_email="hr@acmetech.example")
+    offer, _job = create_offer(worker_db, candidate, payload)
+
+    runner.collect_evidence(worker_db, offer)
+    worker_db.commit()
+
+    rows = worker_db.query(VerificationEvidence).filter_by(source_type="DNS").all()
+    assert [row.source_ref for row in rows] == ["domain:acmetech.example"]
 
 
 def test_worker_error_json_does_not_leak_exception_details(worker_db, monkeypatch):
@@ -313,3 +332,232 @@ def test_worker_adapi_failure_has_safe_source_and_action(worker_db, monkeypatch)
     assert error["source"] == "ADAPI"
     assert error["action"] == "Use structured entry instead."
     assert "TOPSECRET" not in json.dumps(error)
+
+
+def test_expiry_job_does_not_false_record_evidence_for_overdue_offer(worker_db):
+    candidate = candidate_user(worker_db)
+    offer, _job = create_offer(worker_db, candidate, candidate_payload(
+        job_title="Overdue Engineer",
+        acceptance_deadline=date.today() - timedelta(days=1),
+    ))
+    job = ProcessingJob(job_type="EXPIRE_REQUEST", state="QUEUED", payload_json=dump({}))
+    worker_db.add(job)
+    worker_db.commit()
+    runner.run_job(job.id)
+    worker_db.expire_all()
+    assert worker_db.get(Offer, offer.id).lifecycle_status == "EXPIRED"
+    assert worker_db.get(Offer, offer.id).processing_status != "COMPLETED"
+    assert worker_db.query(AuditLog).filter_by(action="EVIDENCE_RECORDED").count() == 0
+
+
+class _FakeGovapiResponse:
+    def __init__(self, payload):
+        self._payload = payload
+        self.content = json.dumps(payload).encode()
+
+    def json(self):
+        return self._payload
+
+
+def test_govapi_paginates_with_exact_filter_and_snapshot_date(monkeypatch):
+    from datetime import UTC, datetime
+
+    import app.integrations.public_sources as public_sources
+
+    monkeypatch.setattr(public_sources.settings, "govapi", "synthetic-test-key")
+    calls = []
+
+    def fake_get(url, *, params=None, headers=None):
+        calls.append(dict(params))
+        offset = int(params["offset"])
+        size = 50 if offset == 200 else 100
+        records = [{"CIN": "OTHER", "CompanyName": "Other"}] * size
+        if offset == 100:
+            records[0] = {"CIN": "U72900MP2020PTC123456", "CompanyName": "Acme"}
+        return _FakeGovapiResponse({"records": records, "total": 250, "metadata": {"datasetMetadataDate": "2026-10-13"}})
+
+    monkeypatch.setattr(public_sources, "_get", fake_get)
+    result = public_sources.govapi(" u72900mp2020ptc123456 ", "Acme")
+    assert result.status == "OK"
+    assert result.snapshot_at == datetime(2026, 10, 13, tzinfo=UTC)
+    assert len(calls) == 3
+    assert [call["offset"] for call in calls] == [0, 100, 200]
+    assert all(call["format"] == "json" and call["limit"] == 100 for call in calls)
+    assert all(call["filters[CIN]"] == "U72900MP2020PTC123456" for call in calls)
+    assert result.payload["record_count"] == 250
+    assert len(result.payload["records"]) == 1
+    assert "not live MCA21" in result.limitation
+    assert "synthetic-test-key" not in json.dumps(result.payload)
+
+
+def test_govapi_empty_records_do_not_raise_and_cap_is_bounded(monkeypatch):
+    import app.integrations.public_sources as public_sources
+
+    monkeypatch.setattr(public_sources.settings, "govapi", "synthetic-test-key")
+    monkeypatch.setattr(public_sources, "_get", lambda *_args, **_kwargs: _FakeGovapiResponse({"records": [], "total": 0}))
+    empty = public_sources.govapi("U72900MP2020PTC123456", "Acme")
+    assert empty.status == "EMPTY"
+    assert empty.payload["records"] == []
+
+    calls = []
+
+    def full_page(*_args, **kwargs):
+        params = kwargs["params"]
+        calls.append(params["offset"])
+        return _FakeGovapiResponse({"records": [{"CIN": "OTHER"}] * 100, "total": 10000})
+
+    monkeypatch.setattr(public_sources, "_get", full_page)
+    capped = public_sources.govapi("U72900MP2020PTC123456", "Acme")
+    assert len(calls) == public_sources.GOVAPI_PAGE_CAP
+    assert "page cap" in capped.limitation
+    assert "not live MCA21" in capped.limitation
+
+
+def test_map_extracted_text_falls_back_only_on_rate_limit(monkeypatch):
+    from app.core.config import settings
+    from app.integrations import opencode
+
+    fields = {
+        "company_legal_name": "Acme", "candidate_full_name": "Asha",
+        "job_title": "Engineer", "issue_date": "2026-11-29",
+    }
+    calls = []
+
+    class _Response:
+        def __init__(self, status_code, content):
+            self.status_code = status_code
+            self.content = content.encode()
+            self.text = content
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"choices": [{"message": {"content": self.text}}]}
+
+    def fake_post(*_args, **kwargs):
+        calls.append(kwargs["json"]["model"])
+        return _Response(429, "rate limited") if len(calls) == 1 else _Response(200, json.dumps(fields))
+
+    monkeypatch.setattr(opencode.settings, "opencodeapi", "synthetic-test-key")
+    monkeypatch.setattr(opencode.httpx, "post", fake_post)
+    result = opencode.map_extracted_text("Offer text", list(StructuredOfferRequest.model_fields))
+    assert result.status == "OK"
+    assert calls == [settings.opencode_primary_model, settings.opencode_fallback_model]
+    assert result.payload["model_name"] == settings.opencode_fallback_model
+    assert result.payload["prompt_version"] == opencode.MAPPING_PROMPT_VERSION
+    assert result.raw_ref
+
+    calls.clear()
+
+    def strict_post(*_args, **kwargs):
+        calls.append(kwargs["json"]["model"])
+        return _Response(200, json.dumps({**fields, "invented": "value"}))
+
+    monkeypatch.setattr(opencode.httpx, "post", strict_post)
+    strict_failure = opencode.map_extracted_text("Offer text", list(StructuredOfferRequest.model_fields))
+    assert strict_failure.status == "UNAVAILABLE"
+    assert len(calls) == 1
+    assert "no fallback" in strict_failure.limitation
+
+
+def test_ingest_job_records_llm_provenance_on_extraction_and_evidence(worker_db, monkeypatch):
+    candidate = candidate_user(worker_db)
+    document = OfferDocument(uploader_user_id=candidate.id, storage_key="llm-document", original_filename="offer.pdf", mime_type="application/pdf", size_bytes=4, sha256="llm-digest", page_count=1, ingestion_state="QUOTED")
+    worker_db.add(document)
+    worker_db.flush()
+    job = ProcessingJob(document_id=document.id, job_type="INGEST_EXTRACT", state="QUEUED", payload_json=dump({}))
+    worker_db.add(job)
+    worker_db.commit()
+
+    fields = {"company_legal_name": "Acme", "candidate_full_name": "Worker", "job_title": "Engineer", "issue_date": "2026-11-29"}
+    monkeypatch.setattr(runner.document_store, "read_bytes", lambda _key: b"%PDF")
+    monkeypatch.setattr(adapi, "extract_document", lambda *_args: IntegrationResult("ADAPI", "OK", {"text": "unstructured offer letter"}, datetime.now(UTC)))
+    monkeypatch.setattr(runner, "map_extracted_text", lambda text, requested: IntegrationResult(
+        "OPENCODE", "OK",
+        {"fields": fields, "model_name": "gpt-5-nano", "prompt_version": "strict-json-v1", "schema_version": "structured-offer-v1"},
+        datetime.now(UTC), raw_ref="raw/llm-response.json", limitation="Model extraction is Evidence only.",
+    ))
+    runner.run_job(job.id)
+    worker_db.expire_all()
+    extracted = worker_db.query(OfferExtractedField).filter_by(document_id=document.id).all()
+    assert extracted
+    assert all(field.extraction_method == "OPENCODE" for field in extracted)
+    assert all(field.model_name == "gpt-5-nano" and field.mapping_version == "strict-json-v1" for field in extracted)
+    assert all(field.source_text == "raw_ref:raw/llm-response.json" for field in extracted)
+
+    seed = create_offer(worker_db, candidate, candidate_payload(job_title="Seed Engineer"))[0]
+    consent = Consent(
+        consent_display_id="CR-2026-900003", offer_id=seed.id, candidate_user_id=candidate.id,
+        requester_user_id=candidate.id, purpose="DOCUMENT_ANALYSIS", requested_fields_json=dump([]),
+        approved_fields_json=dump([]), state="APPROVED", expires_at=iso(utcnow() + timedelta(hours=1)),
+    )
+    worker_db.add(consent)
+    worker_db.commit()
+    offer, _evidence_job = create_offer(worker_db, candidate, candidate_payload(document_id=document.id, analysis_consent_id=consent.id))
+    evidence = worker_db.query(VerificationEvidence).filter_by(offer_id=offer.id, source_type="OPENCODE", source_ref=f"document:{document.id}").one()
+    assert evidence.model_name == "gpt-5-nano"
+    assert evidence.prompt_version == "strict-json-v1"
+    assert evidence.raw_ref == "raw/llm-response.json"
+
+
+def test_next_display_id_is_unique_and_sequential_under_concurrency(db_session):
+    from app.core.audit import next_display_id
+
+    factory = sessionmaker(bind=db_session.get_bind(), autoflush=False, expire_on_commit=False)
+    values = []
+    errors = []
+    barrier = threading.Barrier(8)
+
+    def allocate():
+        try:
+            with factory() as session:
+                barrier.wait(timeout=10)
+                value = next_display_id(session, "CONCURRENCY", "OT")
+                session.commit()
+                values.append(value)
+        except Exception as error:
+            errors.append(error)
+
+    threads = [threading.Thread(target=allocate) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=15)
+    assert not any(thread.is_alive() for thread in threads)
+    assert not errors, errors
+    assert len(set(values)) == 8
+    numbers = sorted(int(value.rsplit("-", 1)[1]) for value in values)
+    assert numbers == list(range(1, 9))
+    assert all(value.startswith(f"OT-{utcnow().year}-") for value in values)
+
+
+def test_duplicate_document_sha_creates_flag_without_status_change(worker_db):
+    candidate = candidate_user(worker_db)
+    seed = create_offer(worker_db, candidate, candidate_payload(job_title="Consent Engineer"))[0]
+    consent = Consent(
+        consent_display_id="CR-2026-900004", offer_id=seed.id, candidate_user_id=candidate.id,
+        requester_user_id=candidate.id, purpose="DOCUMENT_ANALYSIS", requested_fields_json=dump([]),
+        approved_fields_json=dump([]), state="APPROVED", expires_at=iso(utcnow() + timedelta(hours=1)),
+    )
+    documents = [
+        OfferDocument(uploader_user_id=candidate.id, storage_key=f"dup-document-{index}", original_filename="offer.pdf", mime_type="application/pdf", size_bytes=4, sha256="same-digest", page_count=1, ingestion_state="COMPLETED")
+        for index in range(2)
+    ]
+    worker_db.add_all([consent, *documents])
+    worker_db.commit()
+    first, _first_job = create_offer(worker_db, candidate, candidate_payload(
+        company_legal_name="First Company", job_title="First Role", document_id=documents[0].id, analysis_consent_id=consent.id,
+    ))
+    second, _second_job = create_offer(worker_db, candidate, candidate_payload(
+        company_legal_name="Second Company", job_title="Second Role", document_id=documents[1].id, analysis_consent_id=consent.id,
+    ))
+    worker_db.expire_all()
+    flags = worker_db.query(ReviewFlag).filter_by(offer_id=second.id, reason_code="DUPLICATE_OFFER").all()
+    assert len(flags) == 1
+    assert first.offer_trust_id in flags[0].detail
+    audit_row = worker_db.query(AuditLog).filter_by(action="DUPLICATE_OFFER_DETECTED", offer_id=second.id).one()
+    assert load(audit_row.metadata_json)["signals"] == ["SHA256"]
+    assert first.authenticity_status == "PENDING_VERIFICATION"
+    assert second.authenticity_status == "PENDING_VERIFICATION"
+    assert worker_db.query(ReviewFlag).filter_by(offer_id=first.id).count() == 0

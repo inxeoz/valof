@@ -58,13 +58,16 @@ export const consentMachine = setup({
     denying: {
       invoke: { src: "decide", input: ({ context }) => ({ id: context.consentId, decision: "DENIED" as const, fields: [] }), onDone: { target: "denied", actions: assign({ decision: "DENIED", errorCode: null, error: null }) }, onError: { target: "failure", actions: assign({ error: ({ event }) => event.error, errorCode: ({ event }) => errorCode(event.error, "DECISION_FAILED") }) } },
     },
-    approved: { on: { REVOKE: { guard: ({ context }) => context.decision === "APPROVED" && new Date(context.expiresAt).getTime() > Date.now(), target: "revoking" }, CLOSE: "done" } },
+    approved: { on: { REVOKE: { guard: ({ context }) => context.decision === "APPROVED" && new Date(context.expiresAt).getTime() > Date.now(), target: "revoking", actions: assign({ reason: ({ event }) => event.reason }) }, CLOSE: "done" } },
     denied: { on: { CLOSE: "done" } },
     revoking: {
       invoke: { src: "revoke", input: ({ context }) => ({ id: context.consentId, reason: context.reason }), onDone: { target: "revoked", actions: assign({ decision: "REVOKED" }) }, onError: { target: "failure", actions: assign({ error: ({ event }) => event.error, errorCode: ({ event }) => errorCode(event.error, "REVOKE_FAILED") }) } },
     },
     revoked: { on: { CLOSE: "done" } },
-    failure: { on: { RETRY: { target: "awaitingDecision", actions: assign({ error: null, errorCode: null }) }, CLOSE: "done" } },
+    failure: { on: { RETRY: [
+      { guard: ({ context }) => context.decision === "APPROVED", target: "approved", actions: assign({ error: null, errorCode: null }) },
+      { target: "awaitingDecision", actions: assign({ error: null, errorCode: null }) },
+    ], CLOSE: "done" } },
     done: { type: "final" },
   },
 });
